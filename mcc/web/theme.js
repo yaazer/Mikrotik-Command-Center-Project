@@ -23,6 +23,9 @@ const Theme = (() => {
     { id: "graphite", label: "Graphite", tag: "quiet monochrome", mode: "dark", h1: 250, h2: 250, h3: 250, hb: 250, c: 0.16 },
     { id: "glacier", label: "Glacier", tag: "ice blue, light", mode: "light", h1: 238, h2: 200, h3: 285, hb: 235, c: 1 },
     { id: "daylight", label: "Daylight", tag: "warm paper, light", mode: "light", h1: 268, h2: 22, h3: 172, hb: 75, c: 0.9 },
+    { id: "lcars", label: "LCARS Command", tag: "amber and periwinkle on black", mode: "lcars", h1: 55, h2: 290, h3: 25, hb: 255, c: 1 },
+    { id: "lcars-ops", label: "LCARS Ops", tag: "ice blue and lilac, engineering deck", mode: "lcars", h1: 215, h2: 275, h3: 185, hb: 255, c: 1 },
+    { id: "lcars-alert", label: "Red Alert", tag: "klaxon crimson and gold", mode: "lcars", h1: 25, h2: 45, h3: 350, hb: 255, c: 1.15 },
   ];
   const KEY = "mcc-fx";
   const DEFAULTS = { theme: "noc", shift: 0, glow: 100, motion: null, reactive: true, density: "comfortable", quality: "auto" };
@@ -66,6 +69,28 @@ const Theme = (() => {
         "--mark-glow": "0 0 18px " + ok(0.8, 0.13 * c, h1, (0.35 * g).toFixed(3)),
         "--globe-ocean-a": ok(0.3, 0.05 * Math.max(c, 0.3), hb), "--globe-ocean-b": ok(0.15, 0.03 * Math.max(c, 0.3), hb),
         "--globe-land": ok(0.8, 0.08 * Math.max(c, 0.3), h1),
+      });
+    } else if (t.mode === "lcars") {
+      // true near-black field, flat panels, no soft blur -- the colour does the work, not the glow
+      const ac = Math.max(0.05, 0.17 * c);
+      Object.assign(v, {
+        "--bg": ok(0.07, 0.006, hb), "--bg2": ok(0.11, 0.008, hb),
+        "--panel": ok(0.1, 0.012, hb, 0.97), "--panel-hi": ok(0.15, 0.016, hb),
+        "--line": ok(0.26, 0.02 * c, hb), "--line-soft": ok(0.2, 0.016 * c, hb),
+        "--text": ok(0.96, 0.01, hb), "--muted": ok(0.68, 0.02 * c, hb), "--faint": ok(0.5, 0.02 * c, hb),
+        "--accent": ok(0.78, ac, h1),
+        "--in": ok(0.78, Math.max(0.08, 0.16 * c), h1), "--out": ok(0.78, Math.max(0.08, 0.17 * c), h2),
+        "--ok": ok(0.78, 0.17, 145), "--crit": ok(0.68, 0.22, 25), "--high": ok(0.76, 0.19, 50), "--med": ok(0.86, 0.15, 90),
+        "--low": ok(0.78, 0.12, 240), "--info": ok(0.78, Math.max(0.08, 0.15 * c), h3),
+        // a handful of block colours to cycle through nav slots and chrome bars -- real LCARS
+        // panels never run on just two hues
+        "--lc1": ok(0.78, ac, h1), "--lc2": ok(0.74, 0.12 * c, h1 + 18), "--lc3": ok(0.78, ac, h2),
+        "--lc4": ok(0.72, 0.15 * c, h3), "--lc5": ok(0.88, 0.11 * c, h1 + 8),
+        "--glow": "0 0 0 1px " + ok(0.3, 0.02 * c, hb, 0.7) + ", 0 3px 0 " + ok(0.02, 0.01, hb, 0.85),
+        "--amb-a": ok(0.3, 0.05 * c, h1, (0.12 * g).toFixed(3)), "--amb-b": ok(0.3, 0.05 * c, h2, (0.08 * g).toFixed(3)),
+        "--mark-glow": "0 0 0 2px " + ok(0.78, 0.15 * c, h1, (0.5 * g).toFixed(3)),
+        "--globe-ocean-a": ok(0.22, 0.04 * Math.max(c, 0.3), hb), "--globe-ocean-b": ok(0.1, 0.02 * Math.max(c, 0.3), hb),
+        "--globe-land": ok(0.78, 0.12 * Math.max(c, 0.3), h1),
       });
     } else {
       const ac = Math.max(0.04, 0.14 * c);
@@ -142,14 +167,26 @@ const Theme = (() => {
     requestAnimationFrame(step);
   }
 
+  /* --------------------------------------------------------- LCARS chrome */
+  /* The LCARS sidebar is fixed below the header, and the header's own height isn't constant --
+   * it wraps onto a second row on a narrow-ish window (chips, router id). Measure it for real
+   * instead of guessing a px value, and keep it live with a ResizeObserver, the same pattern
+   * map.js/globe.js/charts.js already use for their own containers. */
+  function syncHead() {
+    const top = document.querySelector(".top");
+    if (!top) return;
+    document.documentElement.style.setProperty("--lc-head", Math.round(top.getBoundingClientRect().height) + "px");
+  }
+
   /* ------------------------------------------------------------------ apply */
   function apply() {
     const t = theme();
     const root = document.documentElement;
     const vars = palette(t);
     for (const k in vars) root.style.setProperty(k, vars[k]);
-    root.style.colorScheme = t.mode;
+    root.style.colorScheme = t.mode === "light" ? "light" : "dark";
     root.dataset.theme = t.mode;
+    root.dataset.preset = t.id;
     if (document.body) {
       document.body.dataset.motion = motion();
       document.body.dataset.density = P.density === "compact" ? "compact" : "comfortable";
@@ -193,7 +230,7 @@ const Theme = (() => {
   function drawAurora(t) {
     const { ctx, w, h } = AU;
     if (!ctx) return;
-    const dark = H.mode === "dark";
+    const dark = H.mode !== "light";
     const time = (t / 1000) * (motion() === "calm" ? 0.35 : 1) * (M.strength > 0.6 ? 1.8 : 1);
     ctx.clearRect(0, 0, w, h);
     ctx.globalCompositeOperation = dark ? "lighter" : "source-over";
@@ -213,7 +250,7 @@ const Theme = (() => {
   }
   function loop(t) {
     AU.queued = false;
-    if (!AU.ctx || isLite() || document.hidden || P.glow === 0) return;
+    if (!AU.ctx || isLite() || document.hidden || P.glow === 0 || theme().mode === "lcars") return;
     drawAurora(t);
     // Off: one still frame. Otherwise a gentle ~20 fps is plenty for something this slow.
     if (motion() !== "off") AU.timer = setTimeout(() => { AU.timer = 0; kick(); }, 50);
@@ -225,14 +262,14 @@ const Theme = (() => {
 
   /* -------------------------------------------------------------- studio */
   function swatch(t) {
-    const bg = t.mode === "dark" ? ok(0.16, 0.03 * t.c, t.hb) : ok(0.97, 0.012 * t.c, t.hb);
-    const fg = t.mode === "dark" ? ok(0.96, 0.01, t.hb) : ok(0.25, 0.03, t.hb);
-    const L = t.mode === "dark" ? 0.66 : 0.8, C = (t.mode === "dark" ? 0.2 : 0.13) * Math.max(t.c, 0.2);
+    const bg = t.mode !== "light" ? ok(0.16, 0.03 * t.c, t.hb) : ok(0.97, 0.012 * t.c, t.hb);
+    const fg = t.mode !== "light" ? ok(0.96, 0.01, t.hb) : ok(0.25, 0.03, t.hb);
+    const L = t.mode !== "light" ? 0.66 : 0.8, C = (t.mode !== "light" ? 0.2 : 0.13) * Math.max(t.c, 0.2);
     const bgi = "radial-gradient(circle at 20% 20%, " + ok(L, C, t.h1, 0.9) + ", transparent 55%), radial-gradient(circle at 85% 30%, " +
       ok(L, C, t.h2, 0.85) + ", transparent 50%), radial-gradient(circle at 60% 110%, " + ok(L, C, t.h3, 0.8) + ", transparent 55%), " + bg;
     const cc = 0.16 * Math.max(t.c, 0.2);
     return `<button class="swatch ${P.theme === t.id ? "on" : ""}" data-th="${t.id}" style="background:${bgi};color:${fg}" aria-pressed="${P.theme === t.id}">
-      <span class="dots"><i style="background:${ok(t.mode === "dark" ? 0.78 : 0.56, cc, t.h1)}"></i><i style="background:${ok(0.72, 0.19 * Math.max(t.c, 0.2), t.h2)}"></i><i style="background:${ok(0.8, cc, t.h3)}"></i></span>
+      <span class="dots"><i style="background:${ok(t.mode !== "light" ? 0.78 : 0.56, cc, t.h1)}"></i><i style="background:${ok(0.72, 0.19 * Math.max(t.c, 0.2), t.h2)}"></i><i style="background:${ok(0.8, cc, t.h3)}"></i></span>
       <b>${esc(t.label)}</b><small>${esc(t.tag)}</small></button>`;
   }
   const seg = (key, opts) => `<div class="seg" data-seg="${key}">${opts.map(([k, l]) => `<button type="button" data-k="${k}" class="${(P[key] || "") === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
@@ -301,6 +338,9 @@ const Theme = (() => {
     addEventListener("resize", () => { sizeAurora(); kick(); }, { passive: true });
     document.addEventListener("visibilitychange", kick);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isOpen()) { e.stopImmediatePropagation(); close(); } }, true);
+    const topEl = document.querySelector(".top");
+    if (topEl && window.ResizeObserver) new ResizeObserver(syncHead).observe(topEl);
+    syncHead();
     apply();
   }
 
