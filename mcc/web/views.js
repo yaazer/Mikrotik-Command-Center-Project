@@ -1247,6 +1247,113 @@ VIEWS.vpn = {
   onTypes() { if (S.snap && $("#vpn-map")) this.tick(); },
   leave() { if (this.map) this.map.destroy(); },
 };
+/* ================= Plex ================= */
+VIEWS.plex = {
+  render(m) {
+    m.innerHTML = `${connectBanner()}
+      <div class="kpis" id="plex-kpis"></div>
+      <div class="grid">
+        <section class="panel s12" data-pid="plex:sessions"><header><h2>Active streams</h2><span class="grow"></span>
+          <a class="btn sm ghost" href="#/setup">Plex connection…</a></header>
+          <div class="body flush scroll" style="max-height:420px" id="plex-sessions"></div></section>
+        <section class="panel s8" data-pid="plex:conns"><header><h2>Connections to Plex</h2><span class="grow"></span><span class="hint">who is reaching port 32400 right now</span></header>
+          <div class="body flush scroll" style="max-height:420px" id="plex-conns"></div></section>
+        <section class="panel s4" data-pid="plex:net"><header><h2>Router checks</h2><span class="grow"></span><span class="hint">port forward, DDNS, Back to Home</span></header><div class="body" id="plex-net"></div></section>
+        <section class="panel s12" data-pid="plex:events"><header><h2>What changed</h2><span class="grow"></span><span class="hint">kept across restarts -- the router's own log overwrites itself within minutes</span></header>
+          <div class="body flush scroll" style="max-height:260px" id="plex-events"></div></section>
+      </div>`;
+    this.tick();
+  },
+  tick() {
+    const s = S.snap, plex = s.plex || { sessions: [], connections: [], net: {} };
+    const pst = s.status.plex || { state: "off" };
+    const net = plex.net || {};
+    const sessions = plex.sessions || [];
+    const conns = plex.connections || [];
+    const playing = sessions.filter((x) => x.state === "playing").length;
+    const transcoding = sessions.filter((x) => x.transcoding).length;
+    const remote = conns.filter((c) => !c.lan);
+    const [dv, du] = fmt.bpsParts(conns.reduce((a, c) => a + c.down, 0));
+    const [uv, uu] = fmt.bpsParts(conns.reduce((a, c) => a + c.up, 0));
+    const srvCls = !pst.host ? "" : pst.state === "ok" ? (pst.stale ? "amber" : "green") : pst.state === "error" ? "red" : "";
+    const srvLabel = !pst.host ? "not connected" : pst.state === "ok" ? (pst.stale ? "stale" : "reachable")
+      : pst.state === "error" ? "unreachable" : "connecting";
+    const issues = [];
+    if (net.nat && net.nat !== "ok") issues.push("NAT rule " + net.nat);
+    if (net.ddns_mismatch) issues.push("DDNS mismatch");
+    if (net.bth_enabled && net.bth_status && net.bth_status !== "running") issues.push("Back to Home " + net.bth_status);
+    $("#plex-kpis").innerHTML = `
+      <div class="panel kpi"><div class="k">Server</div><div class="v" style="font-size:22px">${pst.host ? esc(pst.host) : "—"}</div>
+        <div class="sub"><span class="pill ${srvCls}">${esc(srvLabel)}</span></div></div>
+      <div class="panel kpi"><div class="k">Streams</div><div class="v">${sessions.length}</div><div class="sub">${playing} playing${transcoding ? ` · ${transcoding} transcoding` : ""}</div></div>
+      <div class="panel kpi"><div class="k in">↓ Through Plex</div><div class="v">${dv}<small>${du}</small></div><div class="sub">into clients</div></div>
+      <div class="panel kpi"><div class="k out">↑ Through Plex</div><div class="v">${uv}<small>${uu}</small></div><div class="sub">from clients</div></div>
+      <div class="panel kpi"><div class="k">Connections</div><div class="v">${conns.length}</div><div class="sub">${remote.length} from outside your LAN</div></div>
+      <div class="panel kpi clickable" data-go="setup"><div class="k">Router checks</div><div class="v" style="color:${issues.length ? "var(--crit)" : "var(--ok)"}">${issues.length || "OK"}</div>
+        <div class="sub">${issues.length ? esc(issues.join(", ")) : "port forward, DDNS and Back to Home all look fine"}</div></div>`;
+    $$("[data-go]", $("#plex-kpis")).forEach((k) => (k.onclick = () => go(k.dataset.go)));
+    Live.set($("#plex-sessions"), this.sessionsHtml(sessions, pst));
+    Live.set($("#plex-conns"), this.connsHtml(conns), bindRows);
+    Live.set($("#plex-net"), this.netHtml(net, pst));
+    Live.set($("#plex-events"), this.eventsHtml(plex.events || []));
+  },
+  sessionsHtml(sessions, pst) {
+    if (!sessions.length) {
+      return `<div class="empty"><b>No active streams.</b>${!pst.host ? ' Connect Plex in <a href="#/setup">Setup</a> to see them here.'
+        : pst.state === "ok" && !pst.has_token ? ' Streams need a token -- add one in <a href="#/setup">Setup</a> (it isn\'t kept across restarts).'
+        : pst.state === "ok" ? "Nothing is playing right now." : "Plex isn't answering right now — check Setup."}</div>`;
+    }
+    return `<table class="t"><thead><tr><th>Title</th><th>User</th><th>Player</th><th>Where</th><th>State</th><th style="width:160px">Progress</th><th class="r">Bitrate</th><th></th></tr></thead><tbody>
+      ${sessions.map((x) => {
+        const pct = Math.round((x.pct || 0) * 100);
+        const where = x.local ? '<span class="pill">LAN</span>' : '<span class="pill amber">remote</span>';
+        const decision = x.transcoding
+          ? `<span class="pill amber" title="${esc(x.video_decision)}${x.audio_decision ? " / " + esc(x.audio_decision) : ""}">transcode</span>`
+          : '<span class="pill green">direct play</span>';
+        return `<tr><td><div class="who"><b>${esc(x.show ? x.show + " — " + x.title : x.title)}</b><span>${esc(x.type)}</span></div></td>
+          <td>${esc(x.user)}</td>
+          <td><div class="who"><b>${esc(x.player)}</b>${x.device ? `<span>${esc(x.device)}</span>` : ""}</div></td>
+          <td>${where}${x.address ? ` <span class="faint mono" style="font-size:11px">${esc(x.address)}</span>` : ""}</td>
+          <td><span class="pill ${x.state === "playing" ? "green" : x.state === "paused" ? "amber" : ""}">${esc(x.state || "unknown")}</span></td>
+          <td><div class="share"><i style="width:${pct}%"></i></div><span class="faint num" style="font-size:11.5px">${pct}%</span></td>
+          <td class="r num">${x.bitrate ? (x.bitrate / 1000).toFixed(1) + " Mbps" : ""}</td>
+          <td class="r">${decision}</td></tr>`;
+      }).join("")}</tbody></table>`;
+  },
+  connsHtml(conns) {
+    if (!conns.length) return '<div class="empty">No connections to the Plex port right now.</div>';
+    const max = Math.max(...conns.map((c) => Math.max(c.down, c.up)), 1);
+    return `<table class="t"><thead><tr><th>Remote</th><th>Where</th><th class="r">↓</th><th class="r">↑</th><th class="r">Conns</th><th></th></tr></thead><tbody>
+      ${conns.map((c) => `<tr class="click" data-ip="${esc(c.remote)}"><td>${whoCell(c.name, c.remote + (c.geo ? " · " + [c.geo.city, c.geo.cc].filter(Boolean).join(", ") : ""))}</td>
+        <td>${c.lan ? '<span class="pill">LAN</span>' : '<span class="pill amber">Internet</span>'}${c.via ? vpnChip(c.via) : ""}</td>
+        <td class="r num in">${fmt.bps(c.down)}</td><td class="r num out">${fmt.bps(c.up)}</td><td class="r num">${c.conns}</td>
+        <td style="width:90px">${rateBars(c.down, c.up, max)}</td></tr>`).join("")}</tbody></table>`;
+  },
+  netHtml(net, pst) {
+    if (net.checked_at === undefined) return '<div class="empty">Waiting for the router…</div>';
+    const row = (label, ok, text) => `<dt>${esc(label)}</dt><dd><span class="pill ${ok === null ? "" : ok ? "green" : "red"}">${esc(text)}</span></dd>`;
+    const natText = { ok: "forwarding to " + ((net.nat_rule || {}).to_addresses || "?"), missing: "no rule found",
+      disabled: "rule disabled", "wrong-target": "points at the wrong address" }[net.nat] || net.nat || "unknown";
+    const srvCls = !pst.host ? "" : pst.state === "ok" ? (pst.stale ? "amber" : "green") : pst.state === "error" ? "red" : "";
+    const srvText = !pst.host ? "not connected" : pst.state === "ok" ? (pst.stale ? "stale" : "reachable")
+      : pst.state === "error" ? (pst.error || "unreachable") : "connecting";
+    return `<dl class="kv">
+      <dt>Plex server</dt><dd><span class="pill ${srvCls}">${esc(srvText)}</span></dd>
+      ${net.nat !== undefined ? row("Port forward (32400)", net.nat === "ok", natText) : ""}
+      ${net.ddns_status !== undefined ? row("DDNS (IP Cloud)", !net.ddns_mismatch && net.ddns_status === "updated",
+        net.ddns_mismatch ? `mismatch: router has ${net.dhcp_address || "?"}, cloud has ${net.public_address || "?"}` : (net.ddns_status || "unknown")) : ""}
+      ${net.bth_enabled ? row("Back to Home VPN", net.bth_status === "running", net.bth_status || "unknown") : ""}
+    </dl>${net.cloud_error ? `<div class="callout bad" style="margin-top:10px">${esc(net.cloud_error)}</div>` : ""}
+    <div class="note" style="margin-top:10px">These come straight from the router (IP Cloud, the dst-nat rule, DHCP on the WAN) — they work even when Plex itself can't be reached, which is what matters most when triaging a "can't connect remotely" report.</div>`;
+  },
+  eventsHtml(events) {
+    if (!events.length) return '<div class="empty">Nothing has changed yet. Connectivity events (the server, the port forward, DDNS, Back to Home) are recorded here as they happen, and kept across restarts.</div>';
+    return `<table class="t"><thead><tr><th style="width:170px">When</th><th>What changed</th></tr></thead><tbody>
+      ${events.map((e) => `<tr><td class="faint">${esc(new Date(e.ts * 1000).toLocaleString())}</td><td>${esc(e.text)}</td></tr>`).join("")}
+      </tbody></table>`;
+  },
+  onThreat() {},
+};
 function nameOf(ip) {
   const tr = S.snap.traffic;
   const h = tr.hosts.find((x) => x.ip === ip) || tr.peers.find((x) => x.ip === ip) ||
@@ -1715,6 +1822,7 @@ VIEWS.setup = {
       </div></section>
       <section class="panel s6" data-pid="setup:switches"><header><h2>Switches</h2><span class="grow"></span><span class="hint">read-only · as many as you have</span></header><div class="body" id="sw-panel">${this.switchesPanel()}</div></section>
       <section class="panel s6" data-pid="setup:qbt"><header><h2>qBittorrent</h2><span class="grow"></span>${this.stateChip(st.qbt && st.qbt.state === "off" ? "disconnected" : (st.qbt || {}).state || "disconnected")}</header><div class="body" id="qbt-panel"></div></section>
+      <section class="panel s6" data-pid="setup:plex"><header><h2>Plex</h2><span class="grow"></span>${this.stateChip(st.plex && st.plex.state === "off" ? "disconnected" : (st.plex || {}).state || "disconnected")}</header><div class="body" id="plex-panel"></div></section>
 
       <section class="panel s12"><header><h2>Telemetry from the router</h2><span class="grow"></span><span class="hint">nothing changes until you approve</span></header><div class="body" id="plan">
         ${connected() ? '<div class="btnrow"><button class="btn primary" id="plan-load">Review the router changes MCC needs</button><button class="btn ghost" id="plan-remove">Plan removal of everything MCC added…</button></div>' : '<div class="note">Connect the router first.</div>'}
@@ -1732,6 +1840,7 @@ VIEWS.setup = {
     this.drawGeo();
     this.drawIdent();
     this.drawQbtPanel();
+    this.drawPlexPanel();
   },
   /* your switches, and a form to add one or to connect / edit one of them */
   switchesPanel() {
@@ -1867,6 +1976,57 @@ VIEWS.setup = {
         this.qbtEditing = false;
         toast("qBittorrent connected", `${res.count} torrent${res.count === 1 ? "" : "s"}`, { good: true });
         this.drawQbtPanel();
+      } catch (err) { btn.disabled = false; toast("Couldn't connect", err.message, { bad: true, ms: 12000 }); }
+    };
+  },
+  /* Plex: one connection, read from the Plex page. The token is only needed for active streams --
+     reachability and the router-side connectivity checks work without it. */
+  plexPanelHtml() {
+    const st = (S.snap && S.snap.status.plex) || { state: "off" };
+    const c = S.config.plex || {};
+    if (st.state === "ok" && !this.plexEditing) {
+      return `<div class="note" style="display:flex;align-items:center;gap:10px">
+        Connected at <b class="mono">${esc(c.host)}:${esc(c.port || 32400)}</b>${st.version ? ` · Plex ${esc(st.version)}` : ""} · ${st.has_token ? `${st.streams} stream${st.streams === 1 ? "" : "s"}` : "no token -- streams aren't shown"}<span class="grow"></span>
+        <button class="btn sm ghost" type="button" id="plex-change">Change</button>
+        <button class="btn sm" type="button" id="plex-off">Disconnect</button></div>`;
+    }
+    return `<form class="form" id="f-plex" autocomplete="off">
+      <label for="p-host">Address</label><input type="text" id="p-host" value="${esc(c.host || "")}" placeholder="192.168.88.31" required>
+      <label for="p-port">Port</label><input type="number" id="p-port" value="${esc(c.port || 32400)}" style="max-width:120px">
+      <label for="p-scheme">Protocol</label><select id="p-scheme"><option value="http" ${c.scheme !== "https" ? "selected" : ""}>HTTP</option><option value="https" ${c.scheme === "https" ? "selected" : ""}>HTTPS</option></select>
+      <label for="p-token">Token</label><input type="password" id="p-token" placeholder="kept in memory only -- optional, but needed for active streams">
+      <span></span><div class="btnrow"><button class="btn primary" type="submit">Connect</button>${st.state === "ok" ? '<button class="btn ghost" type="button" id="plex-cancel">Cancel</button>' : ""}</div>
+      ${st.state === "error" ? `<span></span><div class="callout bad">${esc(st.error)}</div>` : ""}
+      <span></span><div class="note">Reachability works with just the address, and resumes on its own after MCC restarts. Active streams need a token (Plex → a media item → "Get Info" → View XML, in its URL as <span class="mono">X-Plex-Token=</span>) — that part is kept in memory only, so it needs re-entering after a restart. Disconnect stops both.</div></form>`;
+  },
+  drawPlexPanel() {
+    const el = $("#plex-panel");
+    if (!el) return;
+    el.innerHTML = this.plexPanelHtml();
+    const change = $("#plex-change", el);
+    if (change) change.onclick = () => { this.plexEditing = true; this.drawPlexPanel(); };
+    const cancel = $("#plex-cancel", el);
+    if (cancel) cancel.onclick = () => { this.plexEditing = false; this.drawPlexPanel(); };
+    const off = $("#plex-off", el);
+    if (off) off.onclick = async () => {
+      try { await api.post("/api/disconnect", { what: "plex" }); toast("Plex disconnected", "", {}); }
+      catch (err) { toast("Not disconnected", err.message, { bad: true }); }
+      this.plexEditing = true;
+      setTimeout(() => this.drawPlexPanel(), 300);
+    };
+    const form = $("#f-plex", el);
+    if (!form) return;
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $("button[type=submit]", form);
+      btn.disabled = true;
+      try {
+        const res = await api.post("/api/connect/plex", { plex: { host: $("#p-host").value, port: +$("#p-port").value || 0,
+          scheme: $("#p-scheme").value, token: $("#p-token").value } });
+        S.config = (await api.get("/api/state")).config;
+        this.plexEditing = false;
+        toast("Plex connected", res.streams ? `${res.streams} stream${res.streams === 1 ? "" : "s"}` : "", { good: true });
+        this.drawPlexPanel();
       } catch (err) { btn.disabled = false; toast("Couldn't connect", err.message, { bad: true, ms: 12000 }); }
     };
   },

@@ -2604,6 +2604,211 @@ def t_qbt_http_api():
             srv.shutdown()
 
 
+def _fake_plex(sess):
+    """A minimal stand-in for the Plex Media Server API, enough to test mcc/plex.py: /identity
+    (no token needed) and /status/sessions (needs sess["token"], as X-Plex-Token)."""
+    import http.server
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _json(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            if path == "/identity":
+                return self._json(200, {"MediaContainer": {"size": 0, "version": sess["version"]}})
+            if path == "/status/sessions":
+                if (self.headers.get("X-Plex-Token") or "") != sess["token"]:
+                    return self._json(401, {"MediaContainer": {}})
+                sess["session_calls"] = sess.get("session_calls", 0) + 1
+                return self._json(200, {"MediaContainer": {"size": 1, "Metadata": [sess["session"]]}})
+            self._json(404, {})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _plex_sess():
+    return {"version": "1.40.0.1", "token": secrets.token_hex(8), "session": {
+        "sessionKey": "7", "ratingKey": "123", "title": "The Thing", "type": "movie",
+        "duration": 6000000, "viewOffset": 1200000,
+        "User": {"title": "yanie"},
+        "Player": {"title": "Living Room", "platform": "Roku", "device": "Roku Ultra",
+                   "address": "203.0.113.5", "state": "playing", "local": False, "secure": True},
+        "Media": [{"bitrate": 8000, "videoResolution": "1080", "Part": [{"decision": "directplay"}]}]}}
+
+
+@test
+def t_plex_client():
+    from mcc.plex import Plex, PlexError, rows as plex_rows
+    sess = _plex_sess()
+    srv = _fake_plex(sess)
+    try:
+        port = srv.server_address[1]
+        ident = Plex("127.0.0.1", "", port=port).identity()
+        eq(ident.get("version"), sess["version"], "identity needs no token")
+
+        try:
+            Plex("127.0.0.1", "wrong-token", port=port).sessions()
+            raise AssertionError("bad token accepted")
+        except PlexError as e:
+            eq(e.status, 401, "wrong token refused")
+
+        raw = Plex("127.0.0.1", sess["token"], port=port).sessions()
+        eq(len(raw), 1, "one session")
+        parsed = plex_rows(raw)
+        eq(parsed[0]["user"], "yanie", "user")
+        eq(parsed[0]["state"], "playing", "state")
+        ok(not parsed[0]["local"], "a remote player")
+        ok(not parsed[0]["transcoding"], "direct play, not transcoding")
+        eq(round(parsed[0]["pct"], 2), 0.2, "20% watched")
+    finally:
+        srv.shutdown()
+
+
+@test
+def t_plex_hub():
+    with Env(connect=False) as e:
+        sess = _plex_sess()
+        srv = _fake_plex(sess)
+        try:
+            res = e.hub.connect_plex("127.0.0.1", sess["token"], port=srv.server_address[1])
+            eq(res["streams"], 1, "one stream reported")
+            eq(e.cfg.get("plex.host"), "127.0.0.1", "host saved")
+            with open(e.cfg.path, encoding="utf-8") as f:
+                ok(sess["token"] not in f.read(), "the token never reaches disk")
+            st = e.hub.status()["plex"]
+            eq((st["state"], st["streams"], st["has_token"]), ("ok", 1, True), "status reflects the connection")
+            eq(e.hub.snapshot()["plex"]["sessions"][0]["user"], "yanie", "the stream is in the snapshot")
+
+            e.hub.disconnect_plex()
+            eq(e.hub.status()["plex"]["state"], "off", "disconnected")
+            eq(e.hub.plex_view(), [], "sessions cleared on disconnect")
+            eq(e.cfg.get("plex.host"), "", "and the host is cleared too, so a restart doesn't bring it back")
+        finally:
+            srv.shutdown()
+
+
+@test
+def t_plexnet_status():
+    """Router-side Plex connectivity -- the dst-nat rule and IP Cloud settings -- reads without any
+    Plex credentials at all, which is what matters when Plex itself can't be reached."""
+    with Env() as e:
+        e.hub.refresh_soon("plexnet")
+        net = wait_for(lambda: e.hub.plexnet_status().get("checked_at") and e.hub.plexnet_status(), 10)
+        eq(net["nat"], "ok", "the simulated Plex NAT rule is found, enabled, and no host is configured to check against")
+        eq(net["nat_rule"]["to_addresses"], "192.168.88.10", "forwards to the NAS")
+        ok(not net["ddns_mismatch"], "no DHCP client table in sim, so no mismatch is claimed")
+        eq(net["ddns_status"], "updated", "IP Cloud status")
+        eq(net["bth_status"], "running", "Back to Home VPN status")
+        ok(net["bth_enabled"], "back-to-home-vpn='enabled' must parse as on (it isn't RouterOS's usual true/false)")
+
+        e.cfg.update({"plex": {"host": "192.168.88.99"}})
+        e.hub.refresh_soon("plexnet")
+        ok(wait_for(lambda: e.hub.plexnet_status().get("nat") == "wrong-target", 10),
+           "the rule forwards somewhere other than the configured Plex host")
+
+
+@test
+def t_plex_connections():
+    """Who's reaching the Plex port, straight from the router's connection table -- no Plex
+    credentials needed, which is what matters when Plex itself is unreachable."""
+    with Env() as e:
+        e.cfg.update({"plex": {"host": "192.168.88.10"}})
+
+        def remote_conns():
+            e.hub.refresh_soon("conns")
+            return [c for c in e.hub.snapshot()["plex"]["connections"] if not c["lan"]]
+
+        conns = wait_for(remote_conns, 20)
+        ok(conns, "a remote viewer shows up")
+        ok(conns[0]["up"] > conns[0]["down"], "Plex uploads the stream to the viewer, not the other way round")
+
+
+@test
+def t_plex_autostart():
+    """Plex reachability resumes on its own after a restart -- /identity needs no token, so unlike
+    qBittorrent's password, there's nothing that needs re-entering for it to keep working."""
+    sess = _plex_sess()
+    srv = _fake_plex(sess)
+    try:
+        with Env(connect=False) as e:
+            e.hub.connect_plex("127.0.0.1", sess["token"], port=srv.server_address[1])
+            ok(wait_for(lambda: e.hub.status()["plex"]["state"] == "ok", 5), "connected")
+
+            fresh = Hub(e.cfg, e.dir)  # a restart: no connect call, and the token wasn't saved
+            fresh.start()
+            try:
+                ok(wait_for(lambda: fresh.status()["plex"]["state"] == "ok", 10),
+                   "reachability resumes with no connect call at all")
+                eq(fresh.plex_view(), [], "but no streams -- there was no token to resume with")
+                eq(fresh.status()["plex"]["has_token"], False, "and the UI can tell why, instead of claiming nothing is playing")
+            finally:
+                fresh.stop()
+    finally:
+        srv.shutdown()
+
+
+@test
+def t_plex_events():
+    """A connectivity change leaves a record even if nobody's watching at the time, and that record
+    survives a restart -- the router's own memory log doesn't (it overwrites within minutes)."""
+    with Env() as e:
+        e.hub.refresh_soon("plexnet")
+        # wait for the baseline note() calls themselves to land, not just for checked_at to update --
+        # checked_at is set before they run, so reading it alone races the ones still in flight
+        wait_for(lambda: e.hub.plex_events.list(), 10)
+
+        e.world.single["/ip/cloud"]["status"] = "stopped"
+        e.hub.refresh_soon("plexnet")
+        ok(wait_for(lambda: any("stopped" in ev["text"] for ev in e.hub.plex_events.list()), 10),
+           "the DDNS status change is recorded, with what changed")
+
+        fresh = Hub(e.cfg, e.dir)  # a restart: the event log is read straight back off disk
+        ok(any("stopped" in ev["text"] for ev in fresh.plex_events.list()), "the event survives it")
+
+
+@test
+def t_plex_http_api():
+    with Env(connect=False) as e:
+        sess = _plex_sess()
+        srv = _fake_plex(sess)
+        httpd, _tok = make_server(e.hub, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            port = httpd.server_address[1]
+
+            def call(method, path, body=None):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request(method, path, json.dumps(body) if body is not None else None,
+                          {"X-MCC": "1", "Content-Type": "application/json"})
+                r = c.getresponse()
+                return r.status, json.loads(r.read() or b"null")
+
+            st, v = call("POST", "/api/connect/plex", {"plex": {"host": "127.0.0.1", "port": srv.server_address[1],
+                                                                "token": sess["token"]}})
+            eq(st, 200, "connected: {}".format(v))
+            eq(v["streams"], 1, "one stream")
+
+            st, v = call("POST", "/api/disconnect", {"what": "plex"})
+            eq(st, 200, "disconnected")
+            eq(e.hub.status()["plex"]["state"], "off", "hub reflects it")
+        finally:
+            httpd.shutdown()
+            srv.shutdown()
+
+
 def main(argv):
     sel = [t for t in TESTS if not argv or any(a in t.__name__ for a in argv)]
     passed = failed = 0

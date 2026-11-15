@@ -34,7 +34,8 @@ DEFAULTS: Dict[str, Any] = {
     # Addresses MCC will refuse to block or quarantine, whatever a threat says.
     "never_block": [],
     "wan": {"interfaces": [], "down_mbps": 0, "up_mbps": 0},
-    "poll": {"router_s": 2, "conns_s": 4, "devices_s": 15, "log_s": 3, "dns_s": 30, "switch_s": 5, "qbt_s": 3},
+    "poll": {"router_s": 2, "conns_s": 4, "devices_s": 15, "log_s": 3, "dns_s": 30, "switch_s": 5, "qbt_s": 3,
+             "plex_s": 5, "plexnet_s": 20},
     "detect": {
         "scan_ports": 15,
         "scan_hosts": 10,
@@ -69,6 +70,9 @@ DEFAULTS: Dict[str, Any] = {
     "vpn": {"interfaces": [], "required": []},
     # qBittorrent WebUI: host/port/user, like the router and switches -- the password is never saved
     "qbt": {"host": "", "scheme": "http", "port": 8080, "user": ""},
+    # Plex Media Server: host/port, like qBittorrent -- the token is never saved, so streams need
+    # it re-entered after a restart (reachability and connections don't: see plexnet in hub.py)
+    "plex": {"host": "", "scheme": "http", "port": 32400},
     "blocklist_file": "data/blocklist.txt",
     # IP geolocation: a local .mmdb (blank = newest in data/geo). Home blank = locate the router's public IP.
     "geo": {"db": "", "home": {"lat": "", "lon": "", "label": ""}},

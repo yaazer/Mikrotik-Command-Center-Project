@@ -329,6 +329,17 @@ function renderHeader() {
   const tun = ((s.vpn || {}).tunnels || []).filter((t) => t.status === "down" || t.status === "stale");
   const nv = $("#nb-vpn");
   if (nv) { nv.textContent = tun.length ? "!" : ""; nv.title = tun.map((t) => `${t.name} ${t.status}`).join(", "); }
+  // Plex tab: once a server is configured, a reachability or remote-access problem shows wherever you are
+  const pl = st.plex || {}, pnet = (s.plex || {}).net || {};
+  const plexIssues = [];
+  if (pl.host) {
+    if (pl.state === "error" || pl.stale) plexIssues.push(pl.error || "Plex server unreachable");
+    if (pnet.nat && pnet.nat !== "ok") plexIssues.push("NAT rule " + pnet.nat);
+    if (pnet.ddns_mismatch) plexIssues.push("DDNS address mismatch");
+    if (pnet.bth_enabled && pnet.bth_status && pnet.bth_status !== "running") plexIssues.push("Back to Home VPN " + pnet.bth_status);
+  }
+  const np = $("#nb-plex");
+  if (np) { np.textContent = plexIssues.length ? "!" : ""; np.title = plexIssues.join(", "); }
   const needSetup = st.router.state === "ok" && !st.flows.live && !st.syslog.live;
   $("#nb-setup").textContent = st.router.state !== "ok" ? "!" : needSetup ? "1" : "";
   document.title = (nOpen ? `(${nOpen}) ` : "") + "Mikrotik Command Center";
@@ -900,8 +911,8 @@ const cmdk = {
   search(q) {
     q = q.trim().toLowerCase();
     const out = [];
-    const pages = ["overview", "topology", "traffic", "lan", "vpn", "threats", "actions", "devices", "interfaces", "logs", "setup"];
-    const titles = { lan: "LAN: device to device", vpn: "VPN" };
+    const pages = ["overview", "topology", "traffic", "lan", "vpn", "plex", "threats", "actions", "devices", "interfaces", "logs", "setup"];
+    const titles = { lan: "LAN: device to device", vpn: "VPN", plex: "Plex" };
     pages.forEach((p) => out.push({ kind: "page", label: titles[p] || p[0].toUpperCase() + p.slice(1), key: p, run: () => go(p) }));
     out.push({ kind: "layout", label: "Reset this page's layout", run: () => Layout.resetPage() });
     out.push({ kind: "look & feel", label: "Open Theme Studio", key: "theme", run: () => Theme.open() });

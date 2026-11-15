@@ -25,6 +25,9 @@ from .overrides import Overrides
 from .names import NameMemory
 from .oui import MacVendors, normalise_mac
 from .pins import Pins
+from . import plex as plexmod
+from .plex import Plex, PlexError
+from .plexevents import PlexEvents
 from . import qbt as qbtmod
 from .qbt import Qbt, QbtError
 from .routeros import CertificateChanged, RouterOS, RouterOSError, local_ip_toward
@@ -80,6 +83,19 @@ class QbtLink:
         self.wake = threading.Event()
 
 
+class PlexLink:
+    """Plex Media Server: its client, connection state and the active streams, refreshed by its own
+    poll thread so a slow or unreachable Plex never holds up the router or switches."""
+
+    def __init__(self) -> None:
+        self.client: Optional[Plex] = None
+        self.status: Dict[str, Any] = {"state": "off", "error": "", "last_ok": 0.0, "version": ""}
+        self.sessions: List[Dict[str, Any]] = []
+        self.fails = 0  # consecutive /identity failures: a few before the state flips to error
+        self.stop = threading.Event()
+        self.wake = threading.Event()
+
+
 class Broadcaster:
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -131,6 +147,9 @@ class Hub:
         self._ros_slow: Optional[RouterOS] = None
         self.switches: Dict[str, SwitchLink] = {s["id"]: SwitchLink(s["id"]) for s in cfg.get("switches") or []}
         self.qbtlink = QbtLink()
+        self.plexlink = PlexLink()
+        self._plexnet: Dict[str, Any] = {}  # router-side Plex connectivity: NAT rule, DDNS, back-to-home
+        self.plex_events = PlexEvents(self.data_dir)
         self.router_host_ip = ""
         self.router_status: Dict[str, Any] = {"state": "disconnected", "error": "", "last_ok": 0.0, "tasks": {}}
         self.router_info: Dict[str, Any] = {}
@@ -216,6 +235,11 @@ class Hub:
             t = threading.Thread(target=fn, name="mcc-" + name, daemon=True)
             t.start()
             self.threads.append(t)
+        # Plex reachability and connectivity checks start on their own -- unlike qBittorrent's
+        # password, Plex's /identity needs no token, so there's no credential to lose on restart
+        pcfg = self.cfg.get("plex") or {}
+        if (pcfg.get("host") or "").strip():
+            self._start_plex(Plex(pcfg["host"], "", pcfg.get("scheme") or "http", int(pcfg.get("port") or 0) or None))
 
     def stop(self) -> None:
         self._stop.set()
@@ -230,6 +254,7 @@ class Hub:
         for link in list(self.switches.values()):
             self._stop_switch(link)
         self._stop_qbt(self.qbtlink)
+        self._stop_plex(self.plexlink)
 
     def publish(self, event: str, data: Any) -> None:
         self.bus.publish(event, data)
@@ -487,6 +512,182 @@ class Hub:
             raise QbtError("qBittorrent isn't connected")
         link.client.set_state("|".join(hashes), pause)
         link.wake.set()
+
+    # -- Plex: active streams and connectivity, shown on the Plex page ---------------------------
+    def connect_plex(self, host: str, token: str = "", scheme: str = "http", port: int = 0) -> Dict[str, Any]:
+        host = host.strip()
+        if not host:
+            raise PlexError("Plex server address is required")
+        client = Plex(host, token, scheme, port or None)
+        try:
+            ident = client.identity()
+            sessions = client.sessions() if token else []
+        except PlexError as e:
+            client.close()
+            self.plexlink.status.update({"state": "error", "error": str(e)})
+            raise
+        self.cfg.update({"plex": {"host": host, "scheme": scheme, "port": port}})
+        self._start_plex(client)
+        with self.lock:
+            self.plexlink.sessions = plexmod.rows(sessions)
+            self.plexlink.status.update({"state": "ok", "error": "", "last_ok": time.time(),
+                                         "version": ident.get("version", "")})
+        self.refresh_soon("plexnet")
+        self.publish("status", self.status())
+        return {"version": ident.get("version", ""), "streams": len(self.plexlink.sessions)}
+
+    def _start_plex(self, client: Plex) -> None:
+        """Starts the poll thread for an already-constructed client -- used both by Connect (which
+        has already probed it) and by start() on a fresh boot (which hasn't: the first poll does)."""
+        link = self.plexlink
+        self._stop_plex(link)
+        link.stop = threading.Event()
+        link.fails = 0
+        link.client = client
+        link.status.update({"state": "connecting", "error": ""})
+        threading.Thread(target=self._plex_poll, args=(link, link.stop), name="mcc-plex", daemon=True).start()
+
+    @staticmethod
+    def _stop_plex(link: PlexLink) -> None:
+        link.stop.set()
+        link.wake.set()
+        old, link.client = link.client, None
+        if old is not None:
+            old.close()
+
+    def disconnect_plex(self) -> None:
+        self._stop_plex(self.plexlink)
+        self.plexlink.status.update({"state": "off", "error": ""})
+        self.plexlink.sessions = []
+        self.cfg.update({"plex": {"host": ""}})  # so a restart doesn't bring it back on its own
+        self.publish("status", self.status())
+
+    def _plex_poll(self, link: PlexLink, stop: threading.Event) -> None:
+        """/identity needs no token, so reachability is checked every tick regardless; streams need
+        one. A few consecutive failures are required before the state flips to error -- one slow
+        reply over a 6 s timeout on a 5 s poll shouldn't read as "Plex is down"."""
+        while not stop.is_set() and not self._stop.is_set():
+            client = link.client
+            if client is None:
+                break
+            try:
+                ident = client.identity()
+            except Exception as e:
+                link.fails += 1
+                with self.lock:
+                    link.sessions = []
+                if link.fails >= 3:
+                    link.status.update({"state": "error", "error": str(e)})
+                    self.plex_events.note("server", "error", "Plex became unreachable: {}".format(e))
+                link.wake.wait(max(1.0, float(self.cfg.get("poll.plex_s") or 5)))
+                link.wake.clear()
+                continue
+            link.fails = 0
+            sessions, token_error = [], ""
+            if client.token:
+                try:
+                    sessions = plexmod.rows(client.sessions())
+                except PlexError as e:
+                    if e.status == 401:
+                        client.token = ""  # stale token: keep the free /identity probe running
+                        token_error = "the token was rejected -- reconnect in Setup to see active streams again"
+                    else:
+                        token_error = str(e)
+                except Exception as e:
+                    token_error = str(e)
+            if stop.is_set():
+                break
+            with self.lock:
+                link.sessions = sessions
+            link.status.update({"state": "ok", "error": token_error, "last_ok": time.time(),
+                                "version": ident.get("version", link.status.get("version", ""))})
+            # note() itself dedupes against the last recorded value, so this only actually logs a
+            # change -- including a recovery after Connect wrote "ok" directly, skipping this loop
+            self.plex_events.note("server", "ok", "Plex is reachable")
+            link.wake.wait(max(1.0, float(self.cfg.get("poll.plex_s") or 5)))
+            link.wake.clear()
+
+    def plex_view(self) -> List[Dict[str, Any]]:
+        with self.lock:
+            return list(self.plexlink.sessions)
+
+    def plex_connections(self, traffic_source: str, now: float) -> List[Dict[str, Any]]:
+        """Who is actually reaching the Plex port right now, from the router's own connection table
+        or flow records -- works with no Plex credentials at all, which is what matters when Plex
+        itself can't be reached."""
+        host = (self.cfg.get("plex.host") or "").strip()
+        pairs = (self.traffic.conn_pairs if traffic_source == "conntrack"
+                else self.traffic.flow_pairs(now) if traffic_source == "flows" else {})
+        out = []
+        for p in pairs.values():
+            if p.get("port") != plexmod.DEFAULT_PORT or (host and p.get("local") != host):
+                continue
+            remote = p["remote"]
+            lan = self.is_lan(remote)
+            out.append({"remote": remote, "name": self.name_of(remote), "proto": p["proto"], "dir": p["dir"],
+                        "via": p.get("via", ""), "up": p["up"], "down": p["down"], "conns": p["conns"],
+                        "lan": lan, "geo": None if lan else self.geo.locate(remote)})
+        out.sort(key=lambda c: -(c["up"] + c["down"]))
+        return out[:40]
+
+    def plexnet_status(self) -> Dict[str, Any]:
+        """Router-side Plex connectivity, independent of whether Plex itself answers: the dst-nat
+        rule that forwards 32400 in, and the DDNS/back-to-home state that lets the outside world
+        find this router at all."""
+        with self.lock:
+            return dict(self._plexnet)
+
+    def _poll_plex_net(self, ros: RouterOS, now: float) -> None:
+        plex_host = (self.cfg.get("plex.host") or "").strip()
+        out: Dict[str, Any] = {"checked_at": now}
+        try:
+            cloud = ros.get("/ip/cloud") or {}
+            out["ddns_enabled"] = to_bool(cloud.get("ddns-enabled"))
+            out["ddns_status"] = cloud.get("status", "")
+            out["public_address"] = cloud.get("public-address", "")
+            # back-to-home-vpn is "enabled"/"disabled", not RouterOS's usual true/false -- to_bool
+            # would read every value (including "enabled") as false
+            out["bth_enabled"] = str(cloud.get("back-to-home-vpn", "")).strip().lower() == "enabled"
+            out["bth_status"] = cloud.get("vpn-status", "")
+        except RouterOSError as e:
+            out["cloud_error"] = str(e)
+        try:
+            leases = ros.get_list("/ip/dhcp-client")
+        except RouterOSError:
+            leases = []
+        wan = self.wan_ifaces()
+        out["dhcp_address"] = next((r.get("address", "").split("/")[0] for r in leases
+                                    if r.get("interface") in wan and r.get("address")), "")
+        out["ddns_mismatch"] = bool(out.get("dhcp_address") and out.get("public_address")
+                                    and out["dhcp_address"] != out["public_address"])
+        try:
+            nat = ros.get_list("/ip/firewall/nat")
+        except RouterOSError:
+            nat = []
+        rule = next((r for r in nat if r.get("action") == "dst-nat" and
+                    (str(r.get("dst-port", "")) == str(plexmod.DEFAULT_PORT) or
+                     "plex" in (r.get("comment") or "").lower())), None)
+        if rule is None:
+            out["nat"] = "missing"
+        elif to_bool(rule.get("disabled")):
+            out["nat"] = "disabled"
+        elif plex_host and rule.get("to-addresses", "").split("/")[0] != plex_host:
+            out["nat"] = "wrong-target"
+        else:
+            out["nat"] = "ok"
+        out["nat_rule"] = {"comment": rule.get("comment", ""), "to_addresses": rule.get("to-addresses", ""),
+                           "in_interface_list": rule.get("in-interface-list", "")} if rule else None
+        with self.lock:
+            self._plexnet = out
+        self.plex_events.note("nat", out["nat"], "Plex port forward: {}".format(out["nat"]))
+        self.plex_events.note("ddns", "{}|{}".format(out.get("ddns_status", ""), out.get("ddns_mismatch", "")),
+                              "DDNS: {}{}".format(out.get("ddns_status") or "unknown",
+                                                   " (public address no longer matches the WAN's DHCP address)"
+                                                   if out.get("ddns_mismatch") else ""))
+        self.plex_events.note("bth", out.get("bth_status", ""), "Back to Home VPN: {}".format(out.get("bth_status") or "unknown"))
+        if out.get("public_address"):
+            self.plex_events.note("public_address", out["public_address"],
+                                  "Router's public address is now {}".format(out["public_address"]))
 
     # ------------------------------------------------------------------------------------------
     # knowledge used by the other modules
@@ -771,6 +972,7 @@ class Hub:
         self._run_tasks([("meta", lambda: 60, self._poll_meta), ("conns", p("conns_s"), self._poll_conns),
                          ("log", p("log_s"), self._poll_log), ("devices", p("devices_s"), self._poll_devices),
                          ("dns", p("dns_s"), self._poll_dns), ("vpn", lambda: 10, self._poll_vpn),
+                         ("plexnet", p("plexnet_s"), self._poll_plex_net),
                          ("advisor", lambda: REFRESH_S, self._poll_advisor)], "slow")
 
     def _poll_advisor(self, ros: RouterOS, now: float) -> None:
@@ -1235,9 +1437,15 @@ class Hub:
         q["host"] = self.cfg.get("qbt.host")
         q["stale"] = q["state"] == "ok" and now - q.get("last_ok", 0) > 15
         q["count"] = self.qbtlink.total
+        pl = dict(self.plexlink.status)
+        pl["host"] = self.cfg.get("plex.host")
+        pl["stale"] = pl["state"] == "ok" and now - pl.get("last_ok", 0) > 30
+        pl["streams"] = len(self.plexlink.sessions)
+        pl["has_token"] = bool(self.plexlink.client and self.plexlink.client.token)
         return {
             "router": r,
             "qbt": q,
+            "plex": pl,
             "switch": self._switch_summary(),
             "switches": [{"id": sid, "label": self.switch_label(sid), "host": self.switch_cfg(sid).get("host", ""),
                           **{k: link.status.get(k, "") for k in ("state", "error", "kind")}}
@@ -1288,6 +1496,8 @@ class Hub:
             "traffic": traffic,
             "vpn": self.vpn_status(now),
             "torrents": self.qbt_view(),
+            "plex": {"sessions": self.plex_view(), "connections": self.plex_connections(traffic["source"], now),
+                     "net": self.plexnet_status(), "events": self.plex_events.list(20)},
             "lan": self._lan_view(traffic, ifaces, switches),
             "geo": self._geo_view(traffic),
             "counts": {"threats_open": len(open_t),

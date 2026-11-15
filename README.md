@@ -9,6 +9,7 @@ A self-contained NOC console for a MikroTik network: a **RouterOS 7** router and
 - **Threat detection**: port scans, brute force, router login guessing, floods, worm-like spreading, blocklisted addresses, unusual uploads, new devices, link failures.
 - **Device identification**: what each device is (an iPhone, a Brother printer, a Wyze camera, an ESP32 smart plug), with the evidence, so a new device is recognisable the moment it joins.
 - **Interactive responses**: block an address, quarantine a host, drop its connections, disable a port. Each one is shown as the exact router change, applied only when you confirm, logged, and undoable.
+- **Plex, and whether anyone else can reach it**: active streams, who's connected to it right now (and from where), and the router-side checks (port forward, DDNS, Back to Home VPN) that tell you why remote access broke before Plex itself even answers.
 
 It's one Python program with no dependencies (standard library only) and a plain-JavaScript web console. There are no CDNs, no cloud and no accounts. It never makes outbound calls except to your own router and switch, and to two databases you can choose to download from Setup.
 

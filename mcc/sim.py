@@ -348,6 +348,8 @@ class World:
                                       "in-interface-list": "WAN", "to-addresses": "192.168.88.70", "comment": "homelab ssh"})
         self.add("/ip/firewall/nat", {"chain": "dstnat", "action": "dst-nat", "dst-port": "51413",
                                       "in-interface-list": "WAN", "to-addresses": "192.168.88.70", "comment": "torrents"})
+        self.add("/ip/firewall/nat", {"chain": "dstnat", "action": "dst-nat", "protocol": "tcp", "dst-port": "32400",
+                                      "in-interface-list": "WAN", "to-addresses": "192.168.88.10", "comment": "Plex remote access"})
         for t in ("/ip/firewall/raw", "/ip/firewall/address-list", "/ipv6/firewall/raw", "/ipv6/firewall/filter",
                   "/ipv6/firewall/address-list", "/ip/traffic-flow/target", "/ipv6/address"):
             self.tables[t] = []
@@ -378,6 +380,8 @@ class World:
             self.add("/ip/service", {"name": name, "port": str(port), "address": "", "disabled": off})
         for t in ("/queue/simple", "/queue/tree", "/queue/type"):
             self.tables[t] = []
+        self.single["/ip/cloud"] = {"ddns-enabled": "true", "status": "updated", "public-address": WAN_IP,
+                                    "back-to-home-vpn": "enabled", "vpn-status": "running"}
         self.single["/ip/upnp"] = {"enabled": "true", "allow-disable-external-interface": "false"}
         self.single["/ip/ssh"] = {"strong-crypto": "false", "forwarding-enabled": "no"}
         self.single["/ip/dns"] = {"allow-remote-requests": "true", "servers": "1.1.1.1", "cache-size": "2048KiB"}
@@ -594,6 +598,14 @@ class World:
             if not self.blocked(client):
                 self.new_conn(client, self.rng.randint(30000, 60000), WAN_IP, 22, "tcp", 0.02e6, 0.01e6,
                               self.rng.uniform(30, 300), "visitor", "192.168.88.70", nat_to="192.168.88.70")
+        # an occasional remote Plex viewer, through the dst-nat rule to the NAS
+        if self.rng.random() < 0.08 and self.iface_up("sfp-sfpplus1") and not self.quarantined("192.168.88.10"):
+            client = "{}.{}.{}.{}".format(self.rng.choice([24, 66, 71, 98, 142, 174]), self.rng.randint(1, 254),
+                                          self.rng.randint(1, 254), self.rng.randint(1, 254))
+            if not self.blocked(client):
+                self.new_conn(client, self.rng.randint(30000, 60000), WAN_IP, 32400, "tcp",
+                              self.rng.uniform(2e6, 8e6), self.rng.uniform(0.05e6, 0.2e6),
+                              self.rng.uniform(300, 3600), "visitor", "192.168.88.10", nat_to="192.168.88.10")
 
     # -- the incident script -------------------------------------------------------------------
     def _script(self, now: float) -> None:
@@ -1000,7 +1012,8 @@ class World:
 # Fake RouterOS REST
 # ----------------------------------------------------------------------------------------------
 SINGLETONS = {"/system/resource", "/system/identity", "/ip/traffic-flow", "/system/health",
-              "/interface/bridge/settings", "/ip/upnp", "/ip/ssh", "/ip/dns", "/system/package/update"}
+              "/interface/bridge/settings", "/ip/upnp", "/ip/ssh", "/ip/dns", "/system/package/update",
+              "/ip/cloud"}
 
 
 def make_router(world: World, user: str = "admin", password: str = "demo", bind: str = "127.0.0.1",

@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from .actions import ActionError
 from .config import DEFAULTS
 from .detect import SEVERITY
+from .plex import PlexError
 from .qbt import QbtError
 from .routeros import RouterOSError
 from .swos import SwOSError
@@ -197,7 +198,7 @@ def make_server(hub: Any, bind: str = "127.0.0.1", port: int = 8840, token: Opti
                 return self._static(path, extra)
             except ApiError as e:
                 self._json(e.status, {"error": e.message})
-            except (RouterOSError, SwOSError, QbtError, ActionError) as e:
+            except (RouterOSError, SwOSError, QbtError, PlexError, ActionError) as e:
                 self._json(409, {"error": str(e)})
 
         def do_POST(self) -> None:
@@ -225,7 +226,7 @@ def make_server(hub: Any, bind: str = "127.0.0.1", port: int = 8840, token: Opti
                 return self._json(200, api_post(url.path, body))
             except ApiError as e:
                 self._json(e.status, {"error": e.message})
-            except (RouterOSError, SwOSError, QbtError, ActionError) as e:
+            except (RouterOSError, SwOSError, QbtError, PlexError, ActionError) as e:
                 self._json(409, {"error": str(e)})
             except (KeyError, TypeError, ValueError) as e:
                 self._json(400, {"error": "bad request: {}".format(e)})
@@ -343,6 +344,12 @@ def make_server(hub: Any, bind: str = "127.0.0.1", port: int = 8840, token: Opti
                 raise ApiError(400, "qBittorrent address required")
             return hub.connect_qbt(str(q["host"]), str(q.get("user") or ""), str(q.get("password") or ""),
                                    str(q.get("scheme") or "http"), int(q.get("port") or 0))
+        if path == "/api/connect/plex":
+            pl = b.get("plex") or {}
+            if not pl.get("host"):
+                raise ApiError(400, "Plex server address required")
+            return hub.connect_plex(str(pl["host"]), str(pl.get("token") or ""),
+                                    str(pl.get("scheme") or "http"), int(pl.get("port") or 0))
         if path == "/api/disconnect":
             if b.get("what") == "switch":
                 try:
@@ -351,6 +358,8 @@ def make_server(hub: Any, bind: str = "127.0.0.1", port: int = 8840, token: Opti
                     raise ApiError(404, "no such switch")
             elif b.get("what") == "qbt":
                 hub.disconnect_qbt()
+            elif b.get("what") == "plex":
+                hub.disconnect_plex()
             else:
                 hub.disconnect_router()
             return {"ok": True}
