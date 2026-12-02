@@ -160,9 +160,9 @@ a.chip:hover { text-decoration: none; border-color: var(--accent); }
 /* ---------- grid + panels ---------- */
 .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
 .s3 { grid-column: span 3; } .s4 { grid-column: span 4; } .s5 { grid-column: span 5; } .s6 { grid-column: span 6; }
-.s7 { grid-column: span 7; } .s8 { grid-column: span 8; } .s12 { grid-column: span 12; }
-@media (max-width: 1200px) { .s3, .s4 { grid-column: span 6; } .s5, .s6, .s7, .s8 { grid-column: span 12; } }
-@media (max-width: 720px) { .s3, .s4, .s5, .s6, .s7, .s8 { grid-column: span 12; } .main { padding: 12px 12px 40px; }
+.s7 { grid-column: span 7; } .s8 { grid-column: span 8; } .s9 { grid-column: span 9; } .s12 { grid-column: span 12; }
+@media (max-width: 1200px) { .s3, .s4 { grid-column: span 6; } .s5, .s6, .s7, .s8, .s9 { grid-column: span 12; } }
+@media (max-width: 720px) { .s3, .s4, .s5, .s6, .s7, .s8, .s9 { grid-column: span 12; } .main { padding: 12px 12px 40px; }
   .router-id, .clock { display: none; } .top { gap: 10px; padding: 8px 12px; } .chips { display: none; } }
 
 .panel { background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); box-shadow: var(--glow);
@@ -907,3 +907,40 @@ body[data-motion="off"] .tlink .tl-flow { animation: none; opacity: 0; }
 .ident-alt .conf { margin-left: 0; }
 .ident-manual { display: grid; grid-template-columns: 1fr; gap: 6px; margin: 8px 0; }
 .ident-manual label { font-size: 12px; color: var(--muted); }
+
+/* ---- VLANs page: link and device states are tokens; nothing here is a fixed colour ---- */
+.vl-row, .vl-issue { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 14px; background: none; border: 0;
+                     border-bottom: 1px solid var(--line-soft); color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.vl-row:hover, .vl-issue:hover { background: var(--panel-hi); }
+.vl-row.on, .vl-issue.on { background: var(--panel-hi); box-shadow: inset 3px 0 0 var(--accent); }
+.vl-id { font: 600 13px var(--mono); min-width: 40px; }
+.vl-nm { display: flex; flex-direction: column; min-width: 0; }
+.vl-nm small { color: var(--muted); font: 11px var(--mono); }
+.vl-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--ok); }
+.vl-dot.st-error { background: var(--crit); } .vl-dot.st-warn { background: var(--med); } .vl-dot.st-info { background: var(--accent); }
+.vl-issue .pill { flex: none; }
+.vl-node rect { fill: var(--panel-hi); stroke: var(--line); stroke-width: 1.4; }
+.vl-node.ds-gateway rect { stroke: var(--ok); stroke-width: 2.2; }
+.vl-node.ds-l3 rect, .vl-node.ds-member rect { stroke: var(--accent); stroke-width: 1.8; }
+.vl-node.ds-none rect, .vl-node.ds-unknown rect { stroke-dasharray: 4 3; }
+.vl-node.ds-none, .vl-node.ds-unknown { opacity: .6; }
+.vl-node.ds-edge rect { stroke: var(--accent); stroke-dasharray: 2 3; }
+.vn-name { font-size: 13px; font-weight: 600; } .vn-sub { font: 11px var(--mono) !important; fill: var(--muted) !important; }
+.vl-link path { fill: none; stroke: var(--line); stroke-width: 2; }
+.vl-link rect { fill: var(--panel); stroke: var(--line); }
+.vl-link text { font: 600 10.5px var(--mono) !important; }
+.vl-link .vl-port { font-weight: 400 !important; fill: var(--muted) !important; }
+.vl-link.ls-tagged path, .vl-link.ls-untagged path { stroke: var(--accent); stroke-width: 3.2; }
+.vl-link.ls-untagged path { stroke: var(--ok); }
+.vl-link.ls-transparent path { stroke: var(--muted); stroke-dasharray: 6 4; stroke-width: 2.4; }
+.vl-link.ls-broken path, .vl-link.ls-mismatch path, .vl-link.ls-native-mismatch path { stroke: var(--crit); stroke-dasharray: 6 4; stroke-width: 3.2; }
+.vl-link.ls-broken rect, .vl-link.ls-mismatch rect, .vl-link.ls-native-mismatch rect { stroke: var(--crit); }
+.vl-link.ls-dangling path { stroke: var(--med); stroke-dasharray: 3 4; stroke-width: 2.4; }
+.vl-link.ls-edge path { stroke: var(--accent); stroke-dasharray: 2 5; stroke-width: 2.6; }
+.vl-link.ls-absent path { opacity: .45; }
+.vl-lg { display: inline-block; width: 22px; height: 0; border-top: 3px solid var(--line); vertical-align: middle; margin-right: 6px; }
+.vl-lg.ls-tagged { border-color: var(--accent); } .vl-lg.ls-untagged { border-color: var(--ok); }
+.vl-lg.ls-broken { border-color: var(--crit); border-top-style: dashed; } .vl-lg.ls-dangling { border-color: var(--med); border-top-style: dashed; }
+.vl-lg.ls-edge { border-color: var(--accent); border-top-style: dotted; }
+.kv { width: 100%; border-collapse: collapse; } .kv th { text-align: left; font-weight: 500; color: var(--muted); padding: 6px 16px 6px 0; vertical-align: top; white-space: nowrap; width: 1%; }
+.kv td { padding: 6px 0; font-family: var(--mono); font-size: 12.5px; }

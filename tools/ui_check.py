@@ -908,6 +908,40 @@ def sc_topology(d: Demo, c: Check) -> None:
         c(not b.errors, "no console errors: {}".format(b.errors[:3]))
 
 
+def sc_vlans(d: Demo, c: Check) -> None:
+    """VLANs: the demo router's own VLANs; then a network with the four classic faults, so the break, the issues and the
+    unread-device end of a path are seen as a person would see them."""
+    with Browser(1600, 1000) as b:
+        b.nav(d.url + "#/vlans")
+        c(b.until("document.querySelectorAll('#vl-list [data-vid]').length === 2", 15), "the router's VLANs are listed (the LAN on the bridge, and the IoT VLAN)")
+        c(b.until("document.querySelectorAll('#vl-svg .vl-node').length === 3", 12), "its map shows the router and the two SwOS switches (which have no VLAN tables to read)")
+        c(click(b, "#vl-list [data-vid=\"20\"]") and b.until("document.querySelector('#vl-detail').innerText.includes('vlan20-iot')", 5), "VLAN 20's details name its gateway interface")
+        shot(b, "vlans-demo")
+        sys.path.insert(0, str(ROOT / "tests"))
+        from run_tests import _vlan_net  # the same network the unit tests analyse
+        from mcc.vlans import analyze
+        real = d.hub.vlan_analysis
+        try:
+            d.hub.vlan_analysis = lambda: analyze(*_vlan_net(with_swos=True))
+            b.eval("VIEWS.vlans.sel = null; VIEWS.vlans.load()")
+            c(b.until("document.querySelectorAll('#vl-list [data-vid]').length === 3 && VIEWS.vlans.sel === 20", 10),
+              "the worst VLAN (20, with a break) is selected first")
+            c(b.until("document.querySelectorAll('#vl-svg .vl-node').length === 4 && !!document.querySelector('#vl-svg .vl-link.ls-broken')", 5),
+              "four devices, and the link where VLAN 20 stops is drawn as broken")
+            c(b.eval("document.querySelectorAll('#vl-issues [data-iid]').length === 4 && !!document.querySelector('#vl-issues .vl-issue.sv-error')"),
+              "four issues, the error first")
+            shot(b, "vlans-broken")
+            c(click(b, "#vl-list [data-vid=\"10\"]"), "pick VLAN 10")
+            c(b.until("!!document.querySelector('#vl-svg .vl-link.ls-edge') && !document.querySelector('#vl-svg .vl-link.ls-broken')", 5),
+              "VLAN 10 reaches the SwOS switch as an unknown end, and nothing is broken")
+            c(click(b, "#vl-issues [data-iid]"), "click an issue")
+            c(b.until("document.querySelector('#vl-dt').textContent === 'Issue'", 5), "it opens the issue's detail")
+            shot(b, "vlans-issue")
+        finally:
+            d.hub.vlan_analysis = real
+        c(not b.errors, "no console errors: {}".format(b.errors[:3]))
+
+
 def sc_advisor(d: Demo, c: Check) -> None:
     """Advisor: findings, a fix from proposal to undo, the input form for SQM, and the connectivity check."""
     with Browser(1600, 1000) as b:
@@ -973,7 +1007,7 @@ def sc_advisor(d: Demo, c: Check) -> None:
 SCENARIOS = {"pages": sc_pages, "advisor": sc_advisor, "identify": sc_identify, "identity-override": sc_identity_override, "setup": sc_setup, "respond": sc_respond, "ignore": sc_ignore, "layout": sc_layout, "globe-fade": sc_globe_fade, "theme": sc_theme, "update": sc_update, "types": sc_types, "drawer": sc_drawer, "phone": sc_phone,
              "light": sc_light, "offscreen": sc_offscreen,
              "single-out": sc_single_out, "globe-fit": sc_globe_fit,
-             "vpn": sc_vpn, "lan": sc_lan, "topology": sc_topology,
+             "vpn": sc_vpn, "lan": sc_lan, "topology": sc_topology, "vlans": sc_vlans,
              "threats-bulk": sc_threats_bulk}  # last: leaves ack'd/ignored threats and ignore rules behind
 
 

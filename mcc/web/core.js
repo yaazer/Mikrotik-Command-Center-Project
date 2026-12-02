@@ -911,8 +911,8 @@ const cmdk = {
   search(q) {
     q = q.trim().toLowerCase();
     const out = [];
-    const pages = ["overview", "topology", "traffic", "lan", "vpn", "plex", "threats", "actions", "devices", "interfaces", "logs", "setup"];
-    const titles = { lan: "LAN: device to device", vpn: "VPN", plex: "Plex" };
+    const pages = ["overview", "topology", "vlans", "traffic", "lan", "vpn", "plex", "threats", "actions", "devices", "interfaces", "logs", "setup"];
+    const titles = { lan: "LAN: device to device", vpn: "VPN", plex: "Plex", vlans: "VLANs" };
     pages.forEach((p) => out.push({ kind: "page", label: titles[p] || p[0].toUpperCase() + p.slice(1), key: p, run: () => go(p) }));
     out.push({ kind: "layout", label: "Reset this page's layout", run: () => Layout.resetPage() });
     out.push({ kind: "look & feel", label: "Open Theme Studio", key: "theme", run: () => Theme.open() });
