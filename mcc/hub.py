@@ -1411,6 +1411,7 @@ class Hub:
             router_host = self.router_info.get("host", "")
         devices: List[Dict[str, Any]] = [{
             "key": "router", "name": router_name, "role": "router", "host": router_host,
+            "board": self.router_info.get("board", ""),
             "status": "ok" if view["router"] else "reading", "message": "" if view["router"] else "not read yet",
             "snapshot": view["router"] or None}]
         for sw in view["switches"]:
@@ -1422,7 +1423,8 @@ class Hub:
             if kind == "routeros" and snap is None:
                 status, message = ("error", sw["error"]) if sw["error"] else ("reading", "not read yet")
             devices.append({"key": "sw:" + sw["id"], "name": sw["label"], "role": "switch",
-                            "host": cfg.get("host", ""), "status": status, "message": message, "snapshot": snap})
+                            "host": cfg.get("host", ""), "board": (link.sys.get("model") if link else "") or "",
+                            "status": status, "message": message, "snapshot": snap})
         have = {d["key"] for d in devices}
         links = []
         for n in sorted((n for n in topo["nodes"] if n.get("parent") and n["type"] == "switch" and n.get("managed")),
