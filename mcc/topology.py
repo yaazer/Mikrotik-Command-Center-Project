@@ -139,7 +139,11 @@ def build(router: Dict[str, Any], ifaces: List[Dict[str, Any]], devices: List[Di
             others = {t for t, _ in cands}
             best = [(t, p) for t, p in cands if not any(m2 in sw_macs.get(o, set()) for o in others if o != t
                                                        for m2, p2 in tables[t] if p2 == p)]
-            t, p = (best or cands)[0]
+            # A switch has a MAC per port (its management port, its bridge...), and a parent switch can learn several
+            # of them on different ports: the data uplink and, say, a 100M management cable. The uplink is the port
+            # with the most devices behind it; a tie goes to the lowest name, so the answer never depends on set order.
+            behind = {(t2, p2): sum(1 for _, q in tables[t2] if q == p2) for t2, p2 in set(best or cands)}
+            t, p = sorted(set(best or cands), key=lambda tp: (-behind[tp], tp))[0]
             n.update(parent="sw:" + t, port=p, how="MAC table of {}".format(nodes["sw:" + t]["label"]))
             continue
         nb = sw_nb.get(sid)

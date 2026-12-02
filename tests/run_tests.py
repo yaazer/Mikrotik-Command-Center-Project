@@ -1655,6 +1655,13 @@ def t_topology_build():
     ok(by3["dev:AA:00:00:00:00:10"]["parent"] == "sw:sw1" and by3["dev:AA:00:00:00:00:10"]["inferred"],
        "no MAC table: devices on the switch's router port hang off it, as a guess")
     ok(any("no MAC table" in n for n in t3["notes"]), "and the page says why")
+    # A switch has a MAC per port. Its 100M management port is cabled to the core's Port24, which learns that one MAC
+    # there, while the 10G uplink on sfp5 has devices behind it: the uplink wins, whatever order the MACs are tried in.
+    core4 = dict(core, topo={"table": True, "hosts": core["topo"]["hosts"] + [("AA:00:00:00:00:62", "Port24")]})
+    office4 = dict(office, uplink={}, sys={"mac": "AA:00:00:00:00:61", "macs": ["AA:00:00:00:00:61", "AA:00:00:00:00:62"]})
+    t5 = build({"identity": "gw"}, ifaces, devices, neighbors, [core4, office4])
+    n5 = {n["id"]: n for n in t5["nodes"]}["sw:sw2"]
+    eq((n5["parent"], n5["port"]), ("sw:sw1", "sfp5"), "the office switch hangs off the uplink, not its management cable")
 
 
 @test
