@@ -927,6 +927,132 @@ def t_vlanconf_routeros_switch():
             sw.close()
 
 
+def _vlan_net(fixed=False, with_swos=False):
+    """A router, a core switch and an office switch, as the VLAN tables of RouterOS report them. The broken version
+    has four faults, found by hand on a real network: VLAN 20 stops at the office switch's uplink, the link between the
+    switches has MTU 9000 on one end and 1500 on the other, VLAN 30 is tagged toward a switch that doesn't use it,
+    and VLAN 30's gateway is disabled while a port still puts devices in it. `fixed` repairs all four."""
+    def snap(name, ports, bport, bvlans, vlans=(), addrs=(), mtu=None):
+        return {"identity": name, "board": "x", "version": "7.16", "errors": {}, "rates": {},
+                "interfaces": [{"name": p, "type": "ether", "running": "true", "disabled": "false",
+                                "mtu": str((mtu or {}).get(p, 1500))} for p in ports],
+                "bridges": [{"name": "bridge", "vlan-filtering": "true", "pvid": "1", "disabled": "false"}],
+                "bridge_ports": [{"interface": p, "bridge": "bridge", "pvid": str(pv), "frame-types": ft, "disabled": "false"}
+                                 for p, pv, ft in bport],
+                "bridge_vlans": [{"bridge": "bridge", "vlan-ids": ids, "tagged": t, "untagged": u, "disabled": "false",
+                                  "dynamic": "false"} for ids, t, u in bvlans],
+                "vlans": [{"name": n, "vlan-id": str(v), "interface": "bridge", "disabled": d, "comment": c}
+                          for n, v, c, d in vlans],
+                "addresses": [{"address": a, "interface": i, "disabled": "false"} for a, i in addrs],
+                "dhcp_servers": [], "pools": [], "hosts": [], "bonding": []}
+    trunk = "admit-only-vlan-tagged"
+    gw30 = "false" if fixed else "true"
+    router = snap("gw", ["sfp1", "ether3"], [("sfp1", 1, trunk), ("ether3", 30, "admit-all")],
+                  [("10", "bridge,sfp1", ""), ("20", "bridge,sfp1", ""), ("30", "bridge,sfp1", "ether3")],
+                  [("vlan10", 10, "Lab", "false"), ("vlan20", 20, "", "false"), ("vlan30", 30, "Guest", gw30)],
+                  [("192.168.10.1/24", "vlan10"), ("192.168.20.1/24", "vlan20"), ("192.168.30.1/24", "vlan30")])
+    if fixed:
+        router["bridge_vlans"][2]["tagged"] = "bridge"  # not sent toward the core: it doesn't use VLAN 30
+    core_ports = ["sfpA", "sfpB", "ether1"] + (["sfpC"] if with_swos else [])
+    core_bv = [("10", "bridge,sfpA,sfpB" + (",sfpC" if with_swos else ""), "ether1"), ("20", "bridge,sfpA,sfpB", "")]
+    core = snap("core", core_ports, [("sfpA", 1, trunk), ("sfpB", 1, trunk), ("ether1", 10, "admit-all")]
+                + ([("sfpC", 1, trunk)] if with_swos else []), core_bv, mtu={"sfpB": 9000})
+    office = snap("office", ["sfpU", "ether1"], [("sfpU", 1, trunk), ("ether1", 20, "admit-all")],
+                  [("10", "sfpU", ""), ("20", "sfpU" if fixed else "", "ether1")], mtu={"sfpU": 9000 if fixed else 1500})
+    devices = [{"key": "router", "name": "gw", "role": "router", "status": "ok", "snapshot": router},
+               {"key": "core", "name": "core", "role": "switch", "status": "ok", "snapshot": core},
+               {"key": "office", "name": "office", "role": "switch", "status": "ok", "snapshot": office}]
+    links = [{"id": "L1", "a": {"dev": "router", "port": "sfp1"}, "b": {"dev": "core", "port": "sfpA"}},
+             {"id": "L2", "a": {"dev": "core", "port": "sfpB"}, "b": {"dev": "office", "port": "sfpU"}}]
+    if with_swos:
+        devices.append({"key": "swos", "name": "swos", "role": "switch", "status": "ok", "snapshot": None})
+        links.append({"id": "L3", "a": {"dev": "core", "port": "sfpC"}, "b": {"dev": "swos", "port": "Port1"}})
+    return devices, links
+
+
+@test
+def t_vlans_analysis_finds_the_faults():
+    from mcc.vlans import analyze
+    out = analyze(*_vlan_net())
+    issues = {(i["code"], i["vlan"]): i for i in out["issues"]}
+    ok(("vlan-break", 20) in issues and "office sfpU" in issues[("vlan-break", 20)]["title"], "VLAN 20 stops at the office uplink")
+    eq(issues[("vlan-break", 20)]["links"], ["L2"], "and the issue names the link")
+    ok(any(i["code"] == "mtu-mismatch" and i["links"] == ["L2"] for i in out["issues"]), "MTU 9000 vs 1500 on the switch link")
+    ok(("dangling-tag", 30) in issues, "VLAN 30 tagged toward a switch that doesn't use it")
+    ok(("dead-gateway", 30) in issues and issues[("dead-gateway", 30)]["sev"] == "warn", "VLAN 30's gateway is off but a port uses it")
+    v = {x["id"]: x for x in out["vlans"]}
+    eq(sorted(v), [10, 20, 30], "VLAN 1 is only the default: not listed")
+    eq((v[10]["status"], v[20]["status"], v[30]["status"]), ("ok", "error", "warn"), "status per VLAN")
+    eq(v[10]["links"], {"L1": "tagged", "L2": "tagged"}, "VLAN 10 crosses both links")
+    eq((v[20]["links"]["L1"], v[20]["links"]["L2"]), ("tagged", "broken"), "VLAN 20 breaks on the second link")
+    eq(v[10]["name"], "Lab", "named from the gateway's comment")
+    eq(v[10]["subnets"], ["192.168.10.0/24"], "and its subnet")
+    ok(not any(i["code"] == "vlan-isolated" for i in out["issues"]), "a break isn't also reported as isolation")
+    ports = {p["name"]: p for p in {d["key"]: d for d in out["devices"]}["office"]["ports"]}
+    eq((ports["sfpU"]["tagged"], ports["ether1"]["untagged"]), ([10], [20]), "per-port membership for the detail view")
+    eq(ports["sfpU"]["peer"], {"dev": "core", "port": "sfpB", "link": "L2"}, "and what's on the other end")
+
+
+@test
+def t_vlans_analysis_clean_network():
+    from mcc.vlans import analyze
+    out = analyze(*_vlan_net(fixed=True))
+    eq([(i["code"], i["vlan"]) for i in out["issues"] if i["sev"] != "info"], [], "nothing to fix once the four are repaired")
+    eq({v["id"]: v["status"] for v in out["vlans"]}, {10: "ok", 20: "ok", 30: "ok"}, "every VLAN reads ok")
+    eq({v["id"]: v["links"]["L2"] for v in out["vlans"]}[20], "tagged", "VLAN 20 now crosses the office link")
+
+
+@test
+def t_vlans_unread_device_is_not_a_break():
+    """A device MCC can't read (SwOS) ends a VLAN's path as 'edge'; nobody knows what is beyond it."""
+    from mcc.vlans import analyze
+    out = analyze(*_vlan_net(fixed=True, with_swos=True))
+    v = {x["id"]: x for x in out["vlans"]}
+    eq(v[10]["links"]["L3"], "edge", "VLAN 10 reaches the unread switch")
+    eq(v[10]["devices"]["swos"], "edge", "which is shown as the end of the path")
+    ok(not any(i["code"] in ("vlan-break", "vlan-isolated") for i in out["issues"]), "and nothing is called broken")
+
+
+@test
+def t_vlans_filtering_off():
+    from mcc.vlans import analyze
+    devices, links = _vlan_net(fixed=True)
+    devices[1]["snapshot"]["bridges"][0]["vlan-filtering"] = "false"
+    out = analyze(devices, links)
+    ok(any(i["code"] == "no-vlan-filtering" for i in out["issues"]), "a VLAN table that isn't enforced is flagged")
+    eq({x["id"]: x for x in out["vlans"]}[10]["links"]["L1"], "transparent", "and the link passes every VLAN")
+
+
+@test
+def t_vlans_unreadable_device():
+    from mcc.vlans import analyze
+    devices, links = _vlan_net(fixed=True)
+    devices[2].update(status="error", message="timed out", snapshot=None)
+    out = analyze(devices, links)
+    ok(any(i["code"] == "not-read" and "office" in i["title"] for i in out["issues"]), "a switch that couldn't be read is reported")
+    ok(not any(i["code"] == "vlan-break" for i in out["issues"]), "and nothing beyond it is called broken")
+
+
+@test
+def t_vlans_hub_and_api():
+    """The hub feeds the analysis from its live snapshots; /api/vlans serves it (read-only)."""
+    with Env() as e:
+        e.hub._poll_vlanconf(e.hub.ros, time.time())
+        out = e.hub.vlan_analysis()
+        eq([d["key"] for d in out["devices"]], ["router"], "just the router: no switches with a VLAN API in the demo")
+        v = {x["id"]: x for x in out["vlans"]}
+        eq((v[20]["subnets"], v[20]["status"]), (["192.168.20.0/24"], "ok"), "the IoT VLAN, from the router's tables")
+        eq(v[20]["gateways"][0]["iface"], "vlan20-iot", "with its gateway")
+        httpd, _ = make_server(e.hub, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            st, body, _ = _req(httpd.server_address[1], "GET", "/api/vlans")
+            eq((st, [x["id"] for x in body["vlans"]]), (200, [1, 20]),
+               "GET /api/vlans: VLAN 1 (the LAN address on the bridge) and the IoT VLAN")
+        finally:
+            httpd.shutdown()
+
+
 @test
 def t_dns_cname_chain():
     class FakeRos:

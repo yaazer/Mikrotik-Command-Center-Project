@@ -37,6 +37,7 @@ from .swos import SwOS, SwOSError
 from .traffic import TrafficModel, lan_flow_ends
 from . import topology
 from . import vlanconf
+from . import vlans
 from .util import in_networks, is_local_scope, ip_obj, parse_duration, parse_networks, to_bool, to_float, to_int
 
 HIST = 900  # points kept per series (30 min at the default 2 s poll)
@@ -1399,6 +1400,37 @@ class Hub:
                         for c in self.cfg.get("switches") or []
                         for link in [self.switches.get(c["id"])] if link is not None]
             return {"router": dict(self.vlan_conf), "switches": switches}
+
+    def vlan_analysis(self) -> Dict[str, Any]:
+        """Where each VLAN goes and what is misconfigured (mcc/vlans.py), over the router and the managed switches
+        MCC could read. A switch without a VLAN API (SwOS) is unknown: a VLAN that reaches it is not called broken."""
+        topo = self.topology_view()
+        view = self.vlan_view()
+        with self.lock:
+            router_name = self.router_info.get("identity") or "router"
+            router_host = self.router_info.get("host", "")
+        devices: List[Dict[str, Any]] = [{
+            "key": "router", "name": router_name, "role": "router", "host": router_host,
+            "status": "ok" if view["router"] else "reading", "message": "" if view["router"] else "not read yet",
+            "snapshot": view["router"] or None}]
+        for sw in view["switches"]:
+            cfg = self.switch_cfg(sw["id"])
+            link = self.switches.get(sw["id"])
+            kind = (link.status.get("kind") if link else "") or ""
+            snap = sw["config"] or None
+            status, message = "ok", ""
+            if kind == "routeros" and snap is None:
+                status, message = ("error", sw["error"]) if sw["error"] else ("reading", "not read yet")
+            devices.append({"key": "sw:" + sw["id"], "name": sw["label"], "role": "switch",
+                            "host": cfg.get("host", ""), "status": status, "message": message, "snapshot": snap})
+        have = {d["key"] for d in devices}
+        links = []
+        for n in sorted((n for n in topo["nodes"] if n.get("parent") and n["type"] == "switch" and n.get("managed")),
+                        key=lambda n: n["id"]):
+            if n["id"] in have and n["parent"] in have:
+                links.append({"id": "L{}".format(len(links) + 1), "a": {"dev": n["parent"], "port": n["port"]},
+                              "b": {"dev": n["id"], "port": n["local_port"]}})
+        return vlans.analyze(devices, links)
 
     def topology_view(self) -> Dict[str, Any]:
         """The network's shape, for the Topology page (mcc/topology.py)."""
