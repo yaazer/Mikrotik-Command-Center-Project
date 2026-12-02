@@ -1866,6 +1866,13 @@ def t_topology_build():
        ("vlan10-lan", "vlan20-iot", ""), "a device's VLAN is the router interface owning its address; none if unknown")
     eq(t4["vlans"], [{"name": "vlan10-lan", "devices": 2}, {"name": "vlan20-iot", "devices": 1}], "the VLANs in use, with counts")
     eq(by["dev:AA:00:00:00:00:10"]["vlan"], "", "no VLAN lookup given: nothing claimed")
+    # A switch has a MAC per port. Its 100M management port is cabled to the core's Port24, which learns that one MAC
+    # there, while the 10G uplink on sfp5 has devices behind it: the uplink wins, whatever order the MACs are tried in.
+    core4 = dict(core, topo={"table": True, "hosts": core["topo"]["hosts"] + [("AA:00:00:00:00:62", "Port24")]})
+    office4 = dict(office, uplink={}, sys={"mac": "AA:00:00:00:00:61", "macs": ["AA:00:00:00:00:61", "AA:00:00:00:00:62"]})
+    t5 = build({"identity": "gw"}, ifaces, devices, neighbors, [core4, office4])
+    n5 = {n["id"]: n for n in t5["nodes"]}["sw:sw2"]
+    eq((n5["parent"], n5["port"]), ("sw:sw1", "sfp5"), "the office switch hangs off the uplink, not its management cable")
 
 
 @test
