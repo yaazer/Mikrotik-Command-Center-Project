@@ -1034,6 +1034,26 @@ def t_vlans_second_cable_is_not_a_break():
 
 
 @test
+def t_vlans_break_advice():
+    """Where a VLAN stops, the advice is the right kind of port: a trunk (tagged) toward a switch whose own end has VLAN
+    filtering off, which says nothing about how the VLAN is carried; untagged only when the other end sends it untagged."""
+    from mcc.vlans import analyze
+    devices, links = _vlan_net()
+    out = analyze(devices, links)
+    brk = next(i for i in out["issues"] if i["code"] == "vlan-break")
+    ok("as tagged" in brk["detail"], "VLAN 20 is tagged on the core's end: add it tagged")
+    devices, links = _vlan_net()
+    devices[1]["snapshot"]["bridges"][0]["vlan-filtering"] = "false"  # the core passes every VLAN
+    brk = next(i for i in analyze(devices, links)["issues"] if i["code"] == "vlan-break")
+    ok("as tagged" in brk["detail"] and "as untagged" not in brk["detail"], "a switch with filtering off doesn't make it 'untagged'")
+    devices, links = _vlan_net(fixed=True)
+    bv = devices[1]["snapshot"]["bridge_vlans"][0]  # VLAN 10: the router sends it tagged, the core takes it untagged on that port
+    bv.update(tagged="bridge,sfpB", untagged="ether1,sfpA")
+    mm = next(i for i in analyze(devices, links)["issues"] if i["code"] == "tag-mismatch")
+    ok("whether it is tagged" in mm["detail"] and "is is" not in mm["detail"], "the tagged/untagged message reads properly")
+
+
+@test
 def t_vlans_filtering_off():
     from mcc.vlans import analyze
     devices, links = _vlan_net(fixed=True)

@@ -454,7 +454,9 @@ def _vlans(devs: Dict[str, Dev], nodes: Dict[str, Dict[str, Any]], links: List[D
         other = l["b"] if l["a"]["dev"] == miss_dev and l["a"]["port"] == miss_port else l["a"]
         for v in vids:
             broken_devs[v] |= {miss_dev, other["dev"]}
-        how = "tagged" if devs[other["dev"]].side(other["port"], vids[0]) == "tagged" else "untagged"
+        # between switches the safe advice is a trunk: untagged only where the other end really sends it untagged (a
+        # port with VLAN filtering off passes everything, so it says nothing about how the VLAN is carried)
+        how = "untagged" if devs[other["dev"]].side(other["port"], vids[0]) == "untagged" else "tagged"
         one = len(vids) == 1
         issues.append(_issue(
             "error", "vlan-break", "{} stop{} at {}".format(_plural(vids), "s" if one else "",
@@ -469,7 +471,7 @@ def _vlans(devs: Dict[str, Dev], nodes: Dict[str, Dict[str, Any]], links: List[D
         l = link_by[lid]
         issues.append(_issue(
             "error", "tag-mismatch", "{} tagged on one end, untagged on the other".format(_plural(vids)),
-            "{} and {} disagree on whether {} is tagged. Make both ends tagged (trunk) or both untagged (access)."
+            "{} and {} disagree on whether {} tagged. Make both ends tagged (trunk) or both untagged (access)."
             .format(_where(nodes, l["a"]["dev"], l["a"]["port"]), _where(nodes, l["b"]["dev"], l["b"]["port"]),
                     "it is" if len(vids) == 1 else "they are"),
             [l["a"]["dev"], l["b"]["dev"]], [lid], vids[0] if len(vids) == 1 else None))
