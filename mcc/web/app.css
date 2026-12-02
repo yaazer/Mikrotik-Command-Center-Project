@@ -927,29 +927,7 @@ body[data-motion="off"] .tlink .tl-flow { animation: none; opacity: 0; }
 .vl-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--ok); }
 .vl-dot.st-error { background: var(--crit); } .vl-dot.st-warn { background: var(--med); } .vl-dot.st-info { background: var(--accent); }
 .vl-issue .pill { flex: none; }
-.vl-node rect { fill: var(--panel-hi); stroke: var(--line); stroke-width: 1.4; }
-.vl-node.ds-gateway rect { stroke: var(--ok); stroke-width: 2.2; }
-.vl-node.ds-l3 rect, .vl-node.ds-member rect { stroke: var(--accent); stroke-width: 1.8; }
-.vl-node.ds-none rect, .vl-node.ds-unknown rect { stroke-dasharray: 4 3; }
-.vl-node.ds-none, .vl-node.ds-unknown { opacity: .6; }
-.vl-node.ds-edge rect { stroke: var(--accent); stroke-dasharray: 2 3; }
 .vn-name { font-size: 13px; font-weight: 600; } .vn-sub { font: 11px var(--mono) !important; fill: var(--muted) !important; }
-.vl-link path { fill: none; stroke: var(--line); stroke-width: 2; }
-.vl-link rect { fill: var(--panel); stroke: var(--line); }
-.vl-link text { font: 600 10.5px var(--mono) !important; }
-.vl-link .vl-port { font-weight: 400 !important; fill: var(--muted) !important; }
-.vl-link.ls-tagged path, .vl-link.ls-untagged path { stroke: var(--accent); stroke-width: 3.2; }
-.vl-link.ls-untagged path { stroke: var(--ok); }
-.vl-link.ls-transparent path { stroke: var(--muted); stroke-dasharray: 6 4; stroke-width: 2.4; }
-.vl-link.ls-broken path, .vl-link.ls-mismatch path, .vl-link.ls-native-mismatch path { stroke: var(--crit); stroke-dasharray: 6 4; stroke-width: 3.2; }
-.vl-link.ls-broken rect, .vl-link.ls-mismatch rect, .vl-link.ls-native-mismatch rect { stroke: var(--crit); }
-.vl-link.ls-dangling path { stroke: var(--med); stroke-dasharray: 3 4; stroke-width: 2.4; }
-.vl-link.ls-edge path { stroke: var(--accent); stroke-dasharray: 2 5; stroke-width: 2.6; }
-.vl-link.ls-absent path { opacity: .45; }
-.vl-lg { display: inline-block; width: 22px; height: 0; border-top: 3px solid var(--line); vertical-align: middle; margin-right: 6px; }
-.vl-lg.ls-tagged { border-color: var(--accent); } .vl-lg.ls-untagged { border-color: var(--ok); }
-.vl-lg.ls-broken { border-color: var(--crit); border-top-style: dashed; } .vl-lg.ls-dangling { border-color: var(--med); border-top-style: dashed; }
-.vl-lg.ls-edge { border-color: var(--accent); border-top-style: dotted; }
 .kv { width: 100%; border-collapse: collapse; } .kv th { text-align: left; font-weight: 500; color: var(--muted); padding: 6px 16px 6px 0; vertical-align: top; white-space: nowrap; width: 1%; }
 .kv td { padding: 6px 0; font-family: var(--mono); font-size: 12.5px; }
 
@@ -982,3 +960,33 @@ body[data-motion="off"] .tlink .tl-flow { animation: none; opacity: 0; }
 .cb-node.port rect { stroke-dasharray: 2 4; }
 .cb-node.quiet { opacity: .7; }
 .vl-issue.expected { opacity: .6; }
+
+/* ---- Cabling, tracing a VLAN: state colours are tokens; a device or card that doesn't carry the VLAN is dimmed ---- */
+.cb.tr-tagged .cb-line { stroke: var(--accent); stroke-width: 3.8; }
+.cb.tr-untagged .cb-line { stroke: var(--ok); stroke-width: 3.8; }
+.cb.tr-transparent .cb-line { stroke: var(--muted); stroke-dasharray: 6 4; }
+.cb.tr-broken .cb-line, .cb.tr-mismatch .cb-line, .cb.tr-native-mismatch .cb-line { stroke: var(--crit); stroke-dasharray: 6 4; stroke-width: 3.8; }
+.cb.tr-broken rect, .cb.tr-mismatch rect, .cb.tr-native-mismatch rect { stroke: var(--crit); }
+.cb.tr-dangling .cb-line { stroke: var(--med); stroke-dasharray: 3 4; }
+.cb.tr-edge .cb-line { stroke: var(--accent); stroke-dasharray: 2 5; }
+.cb.tr-absent { opacity: .28; }
+.cb.sel .cb-line { stroke: var(--text); }
+.cb-node.tr-none, .cb-node.tr-unknown { opacity: .45; }
+.cb-node.tr-gateway rect { stroke: var(--ok); stroke-width: 3; }
+.cb-node.tr-cut rect { stroke: var(--crit); stroke-width: 3; }
+.cb-node.lf-none { opacity: .35; }
+.cb-node.lf-T rect { stroke: var(--accent); stroke-width: 2.2; stroke-dasharray: none; }
+.cb-node.lf-U rect { stroke: var(--ok); stroke-width: 2.2; stroke-dasharray: none; }
+.cb-node.lf-any rect { stroke: var(--muted); }
+.cb-count circle { fill: var(--crit); } .cb-count text { fill: white !important; font: 700 10.5px var(--sans) !important; }
+.cb-gw rect { fill: var(--ok); } .cb-cut rect { fill: var(--crit); }
+.cb-gw text, .cb-cut text { fill: oklch(0.15 0.02 255) !important; font: 700 10px var(--sans) !important; } .cb-cut text { fill: white !important; }
+.cb-side rect { fill: var(--accent); } .cb-side text { fill: oklch(0.15 0.02 255) !important; font: 700 10px var(--sans) !important; }
+.cb-node.lf-U .cb-side rect { fill: var(--ok); }
+.cb-lg.tr-tagged { border-color: var(--accent); } .cb-lg.tr-untagged { border-color: var(--ok); }
+.cb-lg.tr-broken { border-color: var(--crit); border-top-style: dashed; } .cb-lg.tr-dangling { border-color: var(--med); border-top-style: dashed; }
+.cb-lg.tr-edge { border-color: var(--accent); border-top-style: dotted; }
+.vl-row.vl-none { font-weight: 600; color: var(--accent); }
+#topo-tabs .count:empty { display: none; }
+#topo-tabs .count { font-size: 10.5px; margin-left: 3px; opacity: .8; }
+#vl-filter { width: 100%; }
