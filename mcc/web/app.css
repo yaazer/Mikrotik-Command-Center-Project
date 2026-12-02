@@ -971,3 +971,6 @@ body[data-motion="off"] .tlink .tl-flow { animation: none; opacity: 0; }
 .cb-lg { display: inline-block; width: 22px; height: 0; border-top: 3px solid var(--accent); vertical-align: middle; margin-right: 6px; }
 .cb-lg.slow { border-color: var(--muted); border-top-style: dashed; } .cb-lg.down { border-color: var(--crit); border-top-style: dashed; }
 .seg.hidden { display: none; }
+.cb-node.port rect { stroke-dasharray: 2 4; }
+.cb-node.quiet { opacity: .7; }
+.vl-issue.expected { opacity: .6; }

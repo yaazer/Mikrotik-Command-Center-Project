@@ -501,6 +501,11 @@ def make_server(hub: Any, bind: str = "127.0.0.1", port: int = 8840, token: Opti
                                         reset=b.get("reset") is True)
             except ValueError as e:
                 raise ApiError(400, str(e))
+        if path == "/api/vlans/expect":
+            try:
+                return {"expected": hub.set_vlan_expected(str(b.get("key") or ""), b.get("expected") is not False)}
+            except ValueError as e:
+                raise ApiError(400, str(e))
         if path == "/api/pins":
             try:
                 return {"pins": hub.set_pin(str(b.get("ip") or "").strip(), b.get("pinned") is not False)}

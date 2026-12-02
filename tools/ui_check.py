@@ -922,7 +922,7 @@ def sc_vlans(d: Demo, c: Check) -> None:
         from mcc.vlans import analyze
         real = d.hub.vlan_analysis
         try:
-            d.hub.vlan_analysis = lambda: analyze(*_vlan_net(with_swos=True))
+            d.hub.vlan_analysis = lambda: analyze(*_vlan_net(with_swos=True), d.hub.cfg.get("vlan_expected") or [])
             b.eval("VIEWS.vlans.sel = null; VIEWS.vlans.load()")
             c(b.until("document.querySelectorAll('#vl-list [data-vid]').length === 3 && VIEWS.vlans.sel === 20", 10),
               "the worst VLAN (20, with a break) is selected first")
@@ -937,8 +937,20 @@ def sc_vlans(d: Demo, c: Check) -> None:
             c(click(b, "#vl-issues [data-iid]"), "click an issue")
             c(b.until("document.querySelector('#vl-dt').textContent === 'Issue'", 5), "it opens the issue's detail")
             shot(b, "vlans-issue")
+            # an isolation set up on purpose: mark the break as expected, and it stops counting
+            b.eval("VIEWS.vlans.sel = 20; VIEWS.vlans.issue = [...document.querySelectorAll('#vl-issues [data-iid]')].map(x => x.dataset.iid)"
+                   ".find(id => VIEWS.vlans.data.issues.find(i => i.id === id && i.code === 'vlan-break')); VIEWS.vlans.draw()")
+            c(b.until("!!document.querySelector('#vl-expect') && document.querySelector('#vl-expect').textContent === 'Mark as expected'", 5), "the issue offers to be marked expected")
+            c(click(b, "#vl-expect"), "mark it expected")
+            c(b.until("document.querySelectorAll('#vl-issues .vl-issue.expected').length === 1 && !!document.querySelector('#vl-issue-count').textContent.match(/1 expected/)", 8),
+              "it stays listed, dimmed, and the count says 1 expected")
+            c(b.eval("document.querySelector('#vl-list [data-vid=\"20\"] .vl-dot').classList.contains('st-ok')"), "VLAN 20's dot is green again")
+            shot(b, "vlans-expected")
+            c(click(b, "#vl-expect"), "and it can be undone")
+            c(b.until("document.querySelectorAll('#vl-issues .vl-issue.expected').length === 0", 8), "back to counting as an error")
         finally:
             d.hub.vlan_analysis = real
+            d.hub.cfg.update({"vlan_expected": []})
         c(not b.errors, "no console errors: {}".format(b.errors[:3]))
 
 

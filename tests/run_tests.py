@@ -1054,6 +1054,47 @@ def t_vlans_break_advice():
 
 
 @test
+def t_vlans_expected_issues():
+    """An issue marked expected (an isolation on purpose) stays listed, is flagged, and stops counting against its VLAN."""
+    from mcc.vlans import analyze
+    devices, links = _vlan_net()
+    base = analyze(devices, links)
+    brk = next(i for i in base["issues"] if i["code"] == "vlan-break")
+    eq(({x["id"]: x["status"] for x in base["vlans"]}[20], brk["expected"], brk["vlans"]), ("error", False, [20]), "a break is an error")
+    out = analyze(devices, links, [brk["key"]])
+    after = next(i for i in out["issues"] if i["key"] == brk["key"])
+    eq((after["expected"], len(out["issues"]), {x["id"]: x["status"] for x in out["vlans"]}[20]), (True, len(base["issues"]), "ok"),
+       "still listed, flagged, and VLAN 20 reads ok")
+    eq({x["id"]: x["status"] for x in out["vlans"]}[30], "warn", "other VLANs are unaffected")
+    eq(brk["key"], next(i for i in analyze(*_vlan_net())["issues"] if i["code"] == "vlan-break")["key"], "the key is the same on every refresh")
+
+
+@test
+def t_vlans_expected_api():
+    with Env() as e:
+        net = _vlan_net()
+        e.hub.vlan_analysis = lambda: analyze(*net, e.hub.cfg.get("vlan_expected") or [])
+        from mcc.vlans import analyze
+        key = next(i["key"] for i in e.hub.vlan_analysis()["issues"] if i["code"] == "vlan-break")
+        httpd, _ = make_server(e.hub, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        port, h = httpd.server_address[1], {"X-MCC": "1"}
+        try:
+            st, body, _ = _req(port, "POST", "/api/vlans/expect", {"key": "vlan-break|something that isn't there", "expected": True}, h)
+            eq(st, 400, "a key the analysis doesn't produce is refused")
+            st, body, _ = _req(port, "POST", "/api/vlans/expect", {"key": key, "expected": True}, h)
+            eq((st, body["expected"]), (200, [key]), "marked expected")
+            eq(e.hub.cfg.get("vlan_expected"), [key], "and kept in the settings")
+            ok(next(i for i in e.hub.vlan_analysis()["issues"] if i["key"] == key)["expected"], "the analysis now says so")
+            st, body, _ = _req(port, "POST", "/api/vlans/expect", {"key": key, "expected": False}, h)
+            eq((st, body["expected"]), (200, []), "and cleared again")
+            st, _, _ = _req(port, "POST", "/api/vlans/expect", {"key": key, "expected": True})
+            eq(st, 403, "like every POST, it needs the X-MCC header")
+        finally:
+            httpd.shutdown()
+
+
+@test
 def t_vlans_filtering_off():
     from mcc.vlans import analyze
     devices, links = _vlan_net(fixed=True)
@@ -1145,6 +1186,24 @@ def t_cabling_exact_ports():
 
 
 @test
+def t_cabling_names_an_unnamed_nic_by_its_port_label():
+    """A NIC's own LLDP agent sends no host name and a port text with slashes: the endpoint takes the label set on the
+    switch port, keeps the NIC's text whole, and the text is not cut at the slash."""
+    from mcc.cabling import build
+    devices, neighbors = _cabling_net()
+    devices[2]["ports"]["qsfp28-2-3"] = {"comment": "R740 - Link A", "speed": "25G", "running": True, "mtu": 9000}
+    neighbors["sw:sw8"].append({"interface": "qsfp28-2-3,br-core", "mac-address": "EC:0D:9A:9E:A9:0E", "identity": "",
+                                "platform": "", "interface-name": "ConnectX-4 Lx, 25G/10G/1G SFP", "discovered-by": "lldp"})
+    ep = next(e for e in build(devices, neighbors)["endpoints"] if e["mac"] == "EC:0D:9A:9E:A9:0E")
+    eq((ep["name"], ep["label"], ep["description"]), ("R740 - Link A", "R740 - Link A", "ConnectX-4 Lx, 25G/10G/1G SFP"),
+       "called by the port's label, with the NIC model as its description")
+    eq(ep["attached"][0]["remote_port"], "ConnectX-4 Lx, 25G/10G/1G SFP", "the port text is whole")
+    devices[2]["ports"]["qsfp28-2-3"]["comment"] = ""
+    ep = next(e for e in build(devices, neighbors)["endpoints"] if e["mac"] == "EC:0D:9A:9E:A9:0E")
+    eq(ep["name"], "EC:0D:9A:9E:A9:0E", "with no label either, the MAC is all there is")
+
+
+@test
 def t_cabling_from_one_side_and_silent_devices():
     from mcc.cabling import build
     devices, neighbors = _cabling_net()
@@ -1166,6 +1225,12 @@ def t_cabling_hub_and_api():
         eq([d["key"] for d in c["devices"]], ["router"], "the router (the demo's switches are SwOS and aren't read yet)")
         ok(any(p["name"] == "sfp-sfpplus1" and p["speed"] == "10G" for p in c["devices"][0]["ports"]), "its ports, with link speed")
         ok({x["name"] for x in c["endpoints"]} >= {"core-switch", "U6-Lite-Hall"}, "what announced itself to the router is an endpoint")
+        pts = {(p["dev"], p["port"]): p for p in c["ports"]}
+        eq((pts[("router", "ether2")]["endpoint"], sorted(d["name"] for d in pts[("router", "ether2")]["devices"])),
+           ("ep:U6-Lite-Hall", ["laptop", "phone"]), "the Wi-Fi clients behind the access point, named and counted")
+        ok(any(d["name"] == "printer" and d["vendor"] for d in pts[("router", "ether5")]["devices"]), "a printer on a port: its name and who made it")
+        eq((pts[("router", "ether1")]["count"], pts[("router", "ether1")]["endpoint"]), (0, None), "a port with link and nothing heard is listed, empty")
+        ok(all(x["vendor"] for x in c["endpoints"] if x["name"] == "U6-Lite-Hall"), "and an endpoint says who made it")
         eq(e.hub.vlan_analysis()["links_from"], "mac-table", "no cables between managed devices: the analysis falls back to the topology")
         httpd, _ = make_server(e.hub, "127.0.0.1", 0)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()

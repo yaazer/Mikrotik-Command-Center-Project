@@ -97,7 +97,7 @@ def build(devices: List[Dict[str, Any]], neighbors: Dict[str, List[Dict[str, Any
                 "description": str(n.get("system-description") or ""), "mikrotik": is_mikrotik(n), "attached": []})
             if not ep["ip"] and n.get("address"):
                 ep["ip"] = str(n["address"])
-            att = {"dev": ak, "port": local, "remote_port": raw.split("/")[-1].strip() or None}
+            att = {"dev": ak, "port": local, "remote_port": raw.strip() or None}  # LLDP text, whole: "ConnectX-4 Lx, 25G/10G/1G SFP"
             if att not in ep["attached"]:
                 ep["attached"].append(att)
 
@@ -155,6 +155,18 @@ def build(devices: List[Dict[str, Any]], neighbors: Dict[str, List[Dict[str, Any
              or not ((l["a"]["dev"], l["a"]["port"]) in both or (l["b"]["dev"], l["b"]["port"]) in both)]
     for n, l in enumerate(links):
         l["id"] = "L{}".format(n + 1)
+    # An end device that sends no name (a NIC's own LLDP agent) is called by the label set on the switch port it is
+    # plugged into ("R740 - Link A"); its model, when it says one, is kept as the description.
+    for ep in endpoints.values():
+        if ep["name"] == ep["mac"] or not ep["name"]:
+            label = next((dev[a["dev"]]["ports"].get(a["port"] or "", {}).get("comment", "") for a in ep["attached"]
+                          if dev.get(a["dev"])), "")
+            ep["label"] = label
+            ep["name"] = label or ep["mac"] or ep["name"]
+        else:
+            ep["label"] = ""
+        if not ep["description"]:
+            ep["description"] = next((a["remote_port"] for a in ep["attached"] if a["remote_port"] and not a["remote_port"].startswith(("eth", "vmnic"))), "") or ""
 
     notes: List[str] = []
     # a device missing from `neighbors` has no neighbor protocol to ask (SwOS); one present but empty was asked and said nothing

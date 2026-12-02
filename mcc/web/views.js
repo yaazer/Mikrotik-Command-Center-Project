@@ -876,9 +876,15 @@ VIEWS.topology = {
     }
     c.devices.forEach((d) => { if (!depth.has(d.key)) depth.set(d.key, 0); });
     const nodes = c.devices.map((d) => ({ key: d.key, ep: false, depth: depth.get(d.key), top: [], bottom: [], d }));
+    const ports = c.ports || [];
     c.endpoints.forEach((e) => {
       const at = e.attached.filter((a) => depth.has(a.dev));
-      if (at.length) nodes.push({ key: e.key, ep: true, depth: Math.max(...at.map((a) => depth.get(a.dev))) + 1, top: [], bottom: [], d: e, at });
+      const behind = ports.filter((p) => p.endpoint === e.key).reduce((a, p) => a + p.count, 0);
+      if (at.length) nodes.push({ key: e.key, ep: true, depth: Math.max(...at.map((a) => depth.get(a.dev))) + 1, top: [], bottom: [], d: e, at, behind });
+    });
+    ports.filter((p) => !p.endpoint && depth.has(p.dev)).forEach((p) => {  // a live port with no cable MCC knows: what the switch learnt on it, or nothing
+      nodes.push({ key: `pt:${p.dev}:${p.port}`, ep: true, port: true, quiet: !p.count, depth: depth.get(p.dev) + 1, top: [], bottom: [],
+        d: { name: p.comment || p.port, port: p }, at: [{ dev: p.dev, port: p.port, remote_port: null }] });
     });
     const by = new Map(nodes.map((n) => [n.key, n])), cables = [];
     for (const l of c.links) {
@@ -897,21 +903,26 @@ VIEWS.topology = {
     }
     const H = 58, GY = 130, PIN = 86, GX = 34, rows = new Map();
     nodes.forEach((n) => {
-      n.w = n.ep ? 168 : Math.max(200, PIN * (Math.max(n.top.length, n.bottom.length) + 1));  // room for every port label
+      n.w = n.port ? 200 : n.ep ? 168 : Math.max(200, PIN * (Math.max(n.top.length, n.bottom.length) + 1));  // room for every port label
       if (!rows.has(n.depth)) rows.set(n.depth, []);
       rows.get(n.depth).push(n);
     });
-    const width = (r) => r.reduce((a, n) => a + n.w, 0) + GX * (r.length - 1), total = Math.max(...[...rows.values()].map(width));
+    // a level with many cards wraps into rows of at most MAXROW, so a busy switch doesn't shrink the whole drawing
+    const MAXROW = 6, width = (r) => r.reduce((a, n) => a + n.w, 0) + GX * (r.length - 1), lines = [];
     [...rows.keys()].sort((a, b) => a - b).forEach((lvl) => {
-      const r = rows.get(lvl).sort((a, b) => (a.ep - b.ep) || a.d.name.localeCompare(b.d.name, undefined, { numeric: true }));
+      const r = rows.get(lvl).sort((a, b) => (a.ep - b.ep) || (a.port - b.port) || a.d.name.localeCompare(b.d.name, undefined, { numeric: true }));
+      for (let i = 0; i < r.length; i += MAXROW) lines.push(r.slice(i, i + MAXROW));
+    });
+    const total = Math.max(...lines.map(width));
+    lines.forEach((r, i) => {
       let x = (total - width(r)) / 2;
-      r.forEach((n) => { n.x = x; n.y = lvl * (H + GY); x += n.w + GX; });
+      r.forEach((n) => { n.x = x; n.y = i * (H + GY); x += n.w + GX; });
     });
     const nat = (a, b) => String(a.port || "").localeCompare(String(b.port || ""), undefined, { numeric: true });
     for (const n of nodes) for (const side of ["top", "bottom"]) {
       n[side].sort(nat).forEach((pin, i) => { pin.x = n.x + ((i + 1) * n.w) / (n[side].length + 1); pin.y = side === "top" ? n.y : n.y + H; });
     }
-    return { nodes, by, cables, H, w: total, h: (Math.max(...rows.keys()) + 1) * (H + GY) - GY };
+    return { nodes, by, cables, H, w: total, h: lines.length * (H + GY) - GY };
   },
   cabVlans(link) {  // what the VLAN analysis says this cable carries, matched by its ends (not by id)
     const vl = this.vl;
@@ -922,8 +933,8 @@ VIEWS.topology = {
   },
   drawCabling() {
     const svg = $("#topo-svg"), c = this.cab;
-    const nd = c.devices.length, ne = c.endpoints.length;
-    $("#topo-src").textContent = `${c.links.length} cable${c.links.length === 1 ? "" : "s"} · ${nd} device${nd === 1 ? "" : "s"} · ${ne} announcing`;
+    const nd = c.devices.length, ne = c.endpoints.length, np = (c.ports || []).filter((p) => !p.endpoint && !p.count).length;
+    $("#topo-src").textContent = `${c.links.length} cable${c.links.length === 1 ? "" : "s"} · ${nd} device${nd === 1 ? "" : "s"} · ${ne} announcing${np ? ` · ${np} quiet port${np === 1 ? "" : "s"}` : ""}`;
     if (!c.devices.length) { svg.innerHTML = ""; this.key = ""; } else {
       const L = this.cabLayout(), parts = [];
       for (const cb of L.cables) {
@@ -942,11 +953,13 @@ VIEWS.topology = {
           <title>${esc(tip)}</title></g>`);
       }
       for (const n of L.nodes) {
-        const d = n.d, sub = n.ep ? (d.ip || d.platform || d.description) : [d.board, d.host].filter(Boolean).join(" · ");
-        parts.push(`<g class="cb-node ${n.ep ? "ep" : "t-" + esc(d.role)} ${this.cabSel === n.key ? "sel" : ""}" data-dev="${esc(n.key)}" data-ip="${esc(n.ep ? d.ip || "" : "")}" transform="translate(${n.x},${n.y})">
+        const d = n.d, pt = d.port;
+        const sub = n.port ? [pt.port, pt.speed, pt.count ? `${pt.count} device${pt.count === 1 ? "" : "s"}` : "nothing heard"].filter(Boolean).join(" · ")
+          : n.ep ? [d.ip || d.description || d.vendor || d.platform, n.behind ? `${n.behind} behind` : ""].filter(Boolean).join(" · ") : [d.board, d.host].filter(Boolean).join(" · ");
+        parts.push(`<g class="cb-node ${n.port ? "port" : n.ep ? "ep" : "t-" + esc(d.role)} ${n.quiet ? "quiet" : ""} ${this.cabSel === n.key ? "sel" : ""}" data-dev="${esc(n.key)}" data-ip="${esc(n.ep && !n.port ? d.ip || "" : "")}" transform="translate(${n.x},${n.y})">
           <rect width="${n.w}" height="${L.H}" rx="10"/><text class="vn-name" x="12" y="24">${esc(d.name.length > Math.floor(n.w / 8.2) ? d.name.slice(0, Math.floor(n.w / 8.2) - 1) + "…" : d.name)}</text>
           <text class="vn-sub" x="12" y="43">${esc(String(sub || "").slice(0, Math.floor(n.w / 6.6)))}</text>
-          <title>${esc([d.name, d.board || d.platform, d.host || d.ip, d.mac, d.description].filter(Boolean).join("\n"))}</title></g>`);
+          <title>${esc([d.name, d.board || d.platform, d.host || d.ip, d.mac, d.vendor, d.description].filter(Boolean).join("\n"))}</title></g>`);
       }
       const key = parts.join("");
       if (key !== this.key) {
@@ -965,6 +978,10 @@ VIEWS.topology = {
   drawCabDetail() {
     const el = $("#topo-detail"), c = this.cab, sel = this.cabSel;
     const link = c.links.find((l) => l.id === sel), dev = c.devices.find((d) => d.key === sel), ep = c.endpoints.find((e) => e.key === sel);
+    const pt = String(sel || "").startsWith("pt:") ? (c.ports || []).find((p) => `pt:${p.dev}:${p.port}` === sel) : null;
+    const nm = (k) => (c.devices.find((d) => d.key === k) || {}).name || k;
+    const people = (list) => list.length ? `<table class="t"><thead><tr><th>Device</th><th>Address</th><th>Made by</th></tr></thead><tbody>${list.map((x) =>
+      `<tr${x.ip ? ` class="click" data-ip="${esc(x.ip)}"` : ""}><td>${esc(x.name || "—")}</td><td class="mono">${esc(x.ip || x.mac)}</td><td>${esc(x.random ? "private address" : x.vendor || "")}</td></tr>`).join("")}</tbody></table>` : "";
     const end = (e) => `<tr><td><b>${esc(e.name)}</b></td><td class="mono">${esc(e.port || "?")}</td><td>${esc(e.comment || "")}</td><td>${esc(e.speed || "")}</td><td class="num">${e.mtu || ""}</td></tr>`;
     let h = "";
     if (link) {
@@ -987,11 +1004,19 @@ VIEWS.topology = {
       h = `<div class="note">${esc([dev.board, dev.host, dev.kind === "swos" ? "SwOS: no neighbor protocol, so its cables are read from its neighbors' tables" : ""].filter(Boolean).join(" · "))}</div>
         <h4 class="mini" style="margin-top:10px">Cabled ports · ${mine.length + eps.length}</h4>
         <table class="t"><thead><tr><th>Port</th><th>Label</th><th>Speed</th><th>Plugged into</th></tr></thead><tbody>${rows}${erows}</tbody></table>`;
+    } else if (pt) {
+      $("#topo-dt").textContent = pt.comment || pt.port;
+      h = `<dl class="kv"><dt>Port</dt><dd>${esc(nm(pt.dev))} ${esc(pt.port)}</dd>${pt.speed ? `<dt>Link</dt><dd>${esc(pt.speed)}</dd>` : ""}</dl>
+        <h4 class="mini" style="margin-top:12px">Learnt on this port · ${pt.count}</h4>
+        ${pt.count ? people(pt.devices) + (pt.count > pt.devices.length ? `<div class="note">…and ${pt.count - pt.devices.length} more</div>` : "")
+          : `<div class="note">The port has link, but the switch has learnt no device on it and nothing announced itself. A device that is asleep or idle drops out of a switch's table after a few minutes, so it may simply be quiet. On the switch: <span class="mono">/interface bridge host print where on-interface=${esc(pt.port)}</span></div>`}`;
     } else if (ep) {
       $("#topo-dt").textContent = ep.name;
-      h = `<dl class="kv">${ep.ip ? `<dt>Address</dt><dd>${esc(ep.ip)}</dd>` : ""}${ep.mac ? `<dt>MAC</dt><dd>${esc(ep.mac)}</dd>` : ""}
+      const behind = (c.ports || []).filter((p) => p.endpoint === ep.key).flatMap((p) => p.devices);
+      h = `<dl class="kv">${ep.ip ? `<dt>Address</dt><dd>${esc(ep.ip)}</dd>` : ""}${ep.mac ? `<dt>MAC</dt><dd>${esc(ep.mac)}</dd>` : ""}${ep.vendor ? `<dt>Made by</dt><dd style="font-family:var(--sans)">${esc(ep.vendor)}</dd>` : ""}
         ${ep.platform ? `<dt>Platform</dt><dd style="font-family:var(--sans)">${esc(ep.platform)}</dd>` : ""}${ep.description ? `<dt>Says</dt><dd style="font-family:var(--sans)">${esc(ep.description)}</dd>` : ""}
         <dt>Plugged into</dt><dd style="font-family:var(--sans)">${ep.attached.map((a) => `${esc((c.devices.find((d) => d.key === a.dev) || {}).name || a.dev)} <span class="mono">${esc(a.port || "?")}</span>${a.remote_port ? " ← its " + esc(a.remote_port) : ""}`).join("<br>")}</dd></dl>
+        ${behind.length ? `<h4 class="mini" style="margin-top:12px">Behind it · ${behind.length}</h4>${people(behind)}` : ""}
         ${ep.ip ? `<div class="btnrow" style="margin-top:10px"><button class="btn sm" id="cb-open">Open in MCC</button></div>` : ""}`;
     } else {
       $("#topo-dt").textContent = "Details";
@@ -1000,6 +1025,7 @@ VIEWS.topology = {
     Live.set(el, h, (e) => {
       $$("tr[data-cable]", e).forEach((tr) => (tr.onclick = () => { this.cabSel = tr.dataset.cable; this.key = ""; this.draw(); }));
       const o = $("#cb-open", e); if (o && ep) o.onclick = () => openHost(ep.ip);
+      $$("tr[data-ip]", e).forEach((tr) => (tr.onclick = () => openHost(tr.dataset.ip)));
     });
   },
   cabLinksHtml() {
@@ -2494,9 +2520,10 @@ VIEWS.vlans = {
   pick(id) { this.sel = id; this.issue = null; this.draw(); },
   draw() {
     const d = this.data;
-    const err = d.issues.filter((i) => i.sev === "error").length, warn = d.issues.filter((i) => i.sev === "warn").length;
+    const live = d.issues.filter((i) => !i.expected), exp = d.issues.length - live.length;
+    const err = live.filter((i) => i.sev === "error").length, warn = live.filter((i) => i.sev === "warn").length;
     $("#vl-count").textContent = d.vlans.length ? `${d.vlans.length} in use` : "";
-    $("#vl-issue-count").textContent = d.issues.length ? `${err} error${err === 1 ? "" : "s"} · ${warn} warning${warn === 1 ? "" : "s"}` : "";
+    $("#vl-issue-count").textContent = d.issues.length ? `${err} error${err === 1 ? "" : "s"} · ${warn} warning${warn === 1 ? "" : "s"}${exp ? ` · ${exp} expected` : ""}` : "";
     Live.set($("#vl-list"), this.listHtml(), (el) => $$("[data-vid]", el).forEach((b) => (b.onclick = () => this.pick(+b.dataset.vid))));
     Live.set($("#vl-issues"), this.issuesHtml(), (el) => $$("[data-iid]", el).forEach((b) => (b.onclick = () => {
       this.issue = b.dataset.iid;
@@ -2518,8 +2545,9 @@ VIEWS.vlans = {
   issuesHtml() {
     const d = this.data;
     if (!d.issues.length) return `<div class="note" style="padding:14px">${d.devices.length ? "Nothing wrong with the VLAN configuration MCC can read." : "Nothing read yet."}</div>`;
-    return d.issues.map((i) => `<button class="vl-issue sv-${esc(i.sev)} ${i.id === this.issue ? "on" : ""}" data-iid="${esc(i.id)}">
-      <span class="pill ${i.sev === "error" ? "red" : ""}">${esc(i.sev)}</span><span>${esc(i.title)}</span></button>`).join("");
+    const ordered = d.issues.filter((i) => !i.expected).concat(d.issues.filter((i) => i.expected));  // expected ones last
+    return ordered.map((i) => `<button class="vl-issue sv-${esc(i.sev)} ${i.id === this.issue ? "on" : ""} ${i.expected ? "expected" : ""}" data-iid="${esc(i.id)}">
+      <span class="pill ${i.sev === "error" && !i.expected ? "red" : ""}">${i.expected ? "expected" : esc(i.sev)}</span><span>${esc(i.title)}</span></button>`).join("");
   },
   /* the infrastructure as a tree from the router, one level per hop */
   layout() {
@@ -2586,7 +2614,9 @@ VIEWS.vlans = {
     let h = "";
     if (issue) {
       $("#vl-dt").textContent = "Issue";
-      h += `<div class="callout ${issue.sev === "error" ? "bad" : ""}"><b>${esc(issue.title)}</b><p>${esc(issue.detail)}</p></div>`;
+      h += `<div class="callout ${issue.sev === "error" && !issue.expected ? "bad" : ""}"><b>${esc(issue.title)}</b><p>${esc(issue.detail)}</p></div>
+        <div class="btnrow" style="margin:8px 0 12px"><button class="btn sm" id="vl-expect" data-key="${esc(issue.key)}" data-on="${issue.expected ? "0" : "1"}"
+          title="${issue.expected ? "Count this against its VLANs again" : "This is set up on purpose (for example an isolated VLAN). It stays listed but stops counting as a problem."}">${issue.expected ? "No longer expected" : "Mark as expected"}</button></div>`;
     } else $("#vl-dt").textContent = v ? `VLAN ${v.id}` : "Details";
     if (v) {
       const rows = [];
@@ -2599,6 +2629,12 @@ VIEWS.vlans = {
     }
     const unread = d.devices.filter((x) => x.status !== "ok" || (x.role === "switch" && !x.ports.length));
     if (unread.length) h += `<p class="faint">MCC can't read the VLAN tables of ${esc(unread.map((x) => x.name).join(", "))} (a SwOS switch has none), so a VLAN that reaches it ends there as <b>?</b> and nothing beyond is judged.</p>`;
-    Live.set(el, h || '<div class="note">Pick a VLAN or an issue.</div>');
+    Live.set(el, h || '<div class="note">Pick a VLAN or an issue.</div>', (e) => {
+      const b = $("#vl-expect", e);
+      if (b) b.onclick = async () => {
+        b.disabled = true;
+        try { await api.post("/api/vlans/expect", { key: b.dataset.key, expected: b.dataset.on === "1" }); await this.load(); } catch (err) { toast("Couldn't change that", err.message, { sev: "high" }); b.disabled = false; }
+      };
+    });
   },
 };

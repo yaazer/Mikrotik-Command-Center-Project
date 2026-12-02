@@ -1408,8 +1408,15 @@ class Hub:
         view = self.vlan_view()
         devices: List[Dict[str, Any]] = []
         neighbors: Dict[str, List[Dict[str, Any]]] = {}
+        learned: Dict[str, Dict[str, Set[str]]] = {}  # device -> port -> MACs it learnt there (not its own)
 
         def from_snapshot(key: str, name: str, role: str, host: str, snap: Dict[str, Any]) -> None:
+            seen: Dict[str, Set[str]] = defaultdict(set)
+            for h in snap.get("hosts", []):
+                mac = cabling.norm_mac(h.get("mac-address"))
+                if mac and not to_bool(h.get("local")) and not to_bool(h.get("disabled")) and h.get("on-interface"):
+                    seen[h["on-interface"]].add(mac)
+            learned[key] = seen
             ports = {i["name"]: {"comment": i.get("comment", ""), "speed": snap.get("rates", {}).get(i["name"], ""),
                                  "running": i.get("running") in (True, "true"), "mtu": to_int(i.get("actual-mtu") or i.get("mtu"))}
                      for i in snap.get("interfaces", []) if i.get("type") == "ether" and i.get("name")}
@@ -1436,6 +1443,31 @@ class Hub:
         devices = vlans.tell_apart(devices)
         out = cabling.build(devices, neighbors)
         by_key = {d["key"]: d for d in devices}
+        infra = {cabling.norm_mac(m) for d in devices for m in d["macs"]}
+        for ep in out["endpoints"]:  # who made the NIC, when it says nothing else
+            v = self.vendors.lookup(ep["mac"]) if ep["mac"] else {}
+            ep["vendor"] = v.get("vendor", "") if isinstance(v, dict) else ""
+        # What is behind each live port that isn't a cable between two devices MCC reads: the devices the switch learnt
+        # there (printers, PCs, Wi-Fi clients behind an access point), or nothing heard at all.
+        cabled = {(l[e]["dev"], l[e]["port"]) for l in out["links"] for e in ("a", "b")}
+        ep_at = {(a["dev"], a["port"]): ep for ep in out["endpoints"] for a in ep["attached"]}
+        out["ports"] = []
+        for d in devices:
+            if d["key"] not in learned:
+                continue
+            for port, info in sorted(d["ports"].items(), key=lambda kv: vlans.natural_key(kv[0])):
+                if not info.get("running") or (d["key"], port) in cabled:
+                    continue
+                ep = ep_at.get((d["key"], port))
+                macs = sorted(learned[d["key"]].get(port, set()) - infra - ({ep["mac"]} if ep and ep.get("mac") else set()))
+                people = []
+                for m in macs:
+                    k = self.devices.get(m) or {}
+                    v = self.vendors.lookup(m)
+                    people.append({"mac": m, "ip": k.get("ip", ""), "name": k.get("name") or k.get("hostname") or "",
+                                   "vendor": v.get("vendor", "") if isinstance(v, dict) else "", "random": bool(isinstance(v, dict) and v.get("random"))})
+                out["ports"].append({"dev": d["key"], "port": port, "comment": info.get("comment", ""), "speed": info.get("speed", ""),
+                                     "endpoint": ep["key"] if ep else None, "count": len(people), "devices": people[:40]})
         out["devices"] = [{"key": d["key"], "name": d["name"], "role": d["role"], "board": d.get("board", ""),
                            "host": d.get("host", ""), "kind": d["kind"],
                            "ports": [dict(name=p, **info) for p, info in sorted(d["ports"].items(), key=lambda kv: vlans.natural_key(kv[0]))]}
@@ -1483,9 +1515,25 @@ class Hub:
                 if n["id"] in have and n["parent"] in have:
                     links.append({"id": "L{}".format(len(links) + 1), "a": {"dev": n["parent"], "port": n["port"]},
                                   "b": {"dev": n["id"], "port": n["local_port"]}})
-        out = vlans.analyze(devices, links)
+        out = vlans.analyze(devices, links, self.cfg.get("vlan_expected") or [])
         out["links_from"] = source
         return out
+
+    def set_vlan_expected(self, key: str, expected: bool) -> List[str]:
+        """Mark a VLAN issue as intended (or not). Only a key the analysis currently produces can be marked, so the
+        list can't fill up with junk; a key that no longer matches anything stays until it is cleared."""
+        key = str(key or "").strip()
+        current = list(self.cfg.get("vlan_expected") or [])
+        if expected and key not in current:
+            if key not in {i["key"] for i in self.vlan_analysis()["issues"]}:
+                raise ValueError("that issue isn't in the current analysis")
+            current.append(key)
+        elif not expected and key in current:
+            current.remove(key)
+        else:
+            return current
+        self.cfg.update({"vlan_expected": current})
+        return current
 
     def topology_view(self) -> Dict[str, Any]:
         """The network's shape, for the Topology page (mcc/topology.py)."""

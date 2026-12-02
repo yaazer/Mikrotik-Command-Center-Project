@@ -196,7 +196,9 @@ def tell_apart(devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def analyze(devices: List[Dict[str, Any]], links_in: List[Dict[str, Any]]) -> Dict[str, Any]:
+def analyze(devices: List[Dict[str, Any]], links_in: List[Dict[str, Any]], expected: Iterable[str] = ()) -> Dict[str, Any]:
+    """`expected`: keys of issues the owner marked as intended (an issue's "key"); they are flagged and don't count."""
+    expected = set(expected)
     devices = tell_apart(devices)
     nodes: Dict[str, Dict[str, Any]] = {}
     devs: Dict[str, Dev] = {}
@@ -241,6 +243,17 @@ def analyze(devices: List[Dict[str, Any]], links_in: List[Dict[str, Any]]) -> Di
     issues.sort(key=lambda i: (SEV_ORDER[i["sev"]], i.get("vlan") or 0, i["title"]))
     for n, i in enumerate(issues):
         i["id"] = "I{}".format(n + 1)
+        i["key"] = "{}|{}".format(i["code"], i["title"])  # stable across refreshes, unlike the id
+        i["expected"] = i["key"] in expected
+    # An issue marked expected (an isolation set up on purpose) stays listed but no longer counts against its VLANs.
+    worst: Dict[int, str] = {}
+    for i in issues:
+        if not i["expected"]:
+            for v in i["vlans"]:
+                if v not in worst or SEV_ORDER[i["sev"]] < SEV_ORDER[worst[v]]:
+                    worst[v] = i["sev"]
+    for v in vlans:
+        v["status"] = worst.get(v["id"], "ok")
     return {"devices": list(nodes.values()), "links": links, "vlans": vlans, "issues": issues, "at": now_iso()}
 
 
@@ -286,9 +299,10 @@ def _where(nodes: Dict[str, Dict[str, Any]], key: str, port: Optional[str]) -> s
 
 
 def _issue(sev: str, code: str, title: str, detail: str, devices: Iterable[str] = (), links: Iterable[str] = (),
-           vlan: Optional[int] = None) -> Dict[str, Any]:
+           vlan: Optional[int] = None, vlans: Optional[List[int]] = None) -> Dict[str, Any]:
+    """`vlan` is the one VLAN an issue is about (None when it is about several or none); `vlans` all of them."""
     return {"sev": sev, "code": code, "title": title, "detail": detail, "devices": sorted(set(devices)),
-            "links": sorted(set(links)), "vlan": vlan}
+            "links": sorted(set(links)), "vlan": vlan, "vlans": sorted(set(vlans if vlans is not None else ([vlan] if vlan else [])))}
 
 
 def _plural(ids: List[int]) -> str:
@@ -466,7 +480,7 @@ def _vlans(devs: Dict[str, Dev], nodes: Dict[str, Dict[str, Any]], links: List[D
                 _where(nodes, other["dev"], other["port"]), _plural(vids), miss_port or "the port",
                 _name(nodes, miss_dev), "" if one else "s", "s" if one else "", _name(nodes, miss_dev),
                 _plural(vids), miss_port or "the port", how),
-            [miss_dev, other["dev"]], [lid], vids[0] if one else None))
+            [miss_dev, other["dev"]], [lid], vids[0] if one else None, vids))
     for lid, vids in mismatch.items():
         l = link_by[lid]
         issues.append(_issue(
@@ -474,7 +488,7 @@ def _vlans(devs: Dict[str, Dev], nodes: Dict[str, Dict[str, Any]], links: List[D
             "{} and {} disagree on whether {} tagged. Make both ends tagged (trunk) or both untagged (access)."
             .format(_where(nodes, l["a"]["dev"], l["a"]["port"]), _where(nodes, l["b"]["dev"], l["b"]["port"]),
                     "it is" if len(vids) == 1 else "they are"),
-            [l["a"]["dev"], l["b"]["dev"]], [lid], vids[0] if len(vids) == 1 else None))
+            [l["a"]["dev"], l["b"]["dev"]], [lid], vids[0] if len(vids) == 1 else None, vids))
     for (lid, has_dev, has_port, miss_dev), vids in dangling.items():
         it = "it" if len(vids) == 1 else "them"
         issues.append(_issue(
@@ -483,7 +497,7 @@ def _vlans(devs: Dict[str, Dev], nodes: Dict[str, Dict[str, Any]], links: List[D
             "{} tags {}; {} has no ports, gateway or VLAN entry for {}. Remove {} from this trunk, or add {} on {} "
             "if it should carry {}.".format(_where(nodes, has_dev, has_port), it, _name(nodes, miss_dev), it, it, it,
                                             _name(nodes, miss_dev), it),
-            [has_dev, miss_dev], [lid], vids[0] if len(vids) == 1 else None))
+            [has_dev, miss_dev], [lid], vids[0] if len(vids) == 1 else None, vids))
     for vid, info in vinfo.items():
         for k in info["isolated"]:
             if k in broken_devs[vid]:
