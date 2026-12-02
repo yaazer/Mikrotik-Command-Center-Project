@@ -1034,6 +1034,23 @@ def t_vlans_unreadable_device():
 
 
 @test
+def t_vlans_devices_sharing_a_name():
+    """Three devices all called "MikroTik" (the default identity) are told apart by model, then by address."""
+    from mcc.vlans import analyze
+    devices, links = _vlan_net(fixed=True)
+    for d, board, host in zip(devices, ("RB5009UG+S+", "CRS328-24P-4S+", "CRS328-24P-4S+"), ("10.0.0.1", "10.0.0.2", "10.0.0.3")):
+        d.update(name="MikroTik", host=host)
+        d["snapshot"]["board"] = board
+    out = analyze(devices, links)
+    names = [d["name"] for d in out["devices"]]
+    eq(names, ["MikroTik (RB5009UG+S+)", "MikroTik (CRS328-24P-4S+) (10.0.0.2)", "MikroTik (CRS328-24P-4S+) (10.0.0.3)"],
+       "by model, and by address where two share a model")
+    eq(devices[0]["name"], "MikroTik", "the caller's list is left alone")
+    devices[1].update(name="core")
+    ok(analyze(devices, links)["devices"][1]["name"] == "core", "a device with its own name keeps it")
+
+
+@test
 def t_vlans_hub_and_api():
     """The hub feeds the analysis from its live snapshots; /api/vlans serves it (read-only)."""
     with Env() as e:

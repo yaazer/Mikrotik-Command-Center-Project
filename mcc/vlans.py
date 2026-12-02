@@ -180,7 +180,24 @@ class Dev:
 # ----------------------------------------------------------------------------------------------
 # the analysis
 # ----------------------------------------------------------------------------------------------
+def _tell_apart(devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Devices left at the default identity ("MikroTik") can't be told apart on a map. Every device whose name is
+    shared gets its model added, and where that is shared too, its address: "MikroTik (CRS328-24P-4S+)"."""
+    out = [dict(d, name=d.get("name") or d.get("host") or d["key"]) for d in devices]
+    for field in ("board", "host"):
+        count: Dict[str, int] = defaultdict(int)
+        for d in out:
+            count[d["name"]] += 1
+        for d in out:
+            extra = (d.get("snapshot") or {}).get("board") if field == "board" else ""
+            extra = extra or d.get(field) or ""
+            if count[d["name"]] > 1 and extra:
+                d["name"] = "{} ({})".format(d["name"], extra)
+    return out
+
+
 def analyze(devices: List[Dict[str, Any]], links_in: List[Dict[str, Any]]) -> Dict[str, Any]:
+    devices = _tell_apart(devices)
     nodes: Dict[str, Dict[str, Any]] = {}
     devs: Dict[str, Dev] = {}
     for i, d in enumerate(devices):
