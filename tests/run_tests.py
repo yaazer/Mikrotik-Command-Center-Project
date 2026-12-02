@@ -1718,6 +1718,39 @@ def t_multi_switch_live():
 # ============================================================================================
 # web server
 # ============================================================================================
+@test
+def t_server_restart_reuses_its_port():
+    """A restarted console can bind its port at once, even while the old one's connections linger (a browser keeps one
+    open): without SO_REUSEADDR the service fails with 'Address already in use' for about a minute after every restart."""
+    if sys.platform.startswith("win"):
+        return  # Windows binds exclusively on purpose: a second copy must never share the port
+    with Env() as e:
+        httpd, _ = make_server(e.hub, "127.0.0.1", 0)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        keep = http.client.HTTPConnection("127.0.0.1", port, timeout=10)  # a browser's keep-alive connection, left open
+        keep.request("GET", "/api/build", headers={"Host": "127.0.0.1:{}".format(port)})
+        keep.getresponse().read()
+        httpd.shutdown()
+        httpd.server_close()
+        try:
+            again, _ = make_server(e.hub, "127.0.0.1", port)
+            again.server_close()
+        except OSError as err:
+            ok(False, "the port is still held after a restart: {}".format(err))
+        finally:
+            keep.close()
+        # ...but two live copies still can't share it
+        first, _ = make_server(e.hub, "127.0.0.1", 0)
+        try:
+            make_server(e.hub, "127.0.0.1", first.server_address[1])
+            ok(False, "a second copy bound the same port")
+        except OSError:
+            ok(True, "a second live copy is still refused")
+        finally:
+            first.server_close()
+
+
 def _req(port, method, path, body=None, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     h = {"Host": "127.0.0.1:{}".format(port)}

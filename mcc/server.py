@@ -86,7 +86,11 @@ def _is_loopback(host: str) -> bool:
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    # Linux and macOS: SO_REUSEADDR only lets a restart bind while the old process's closed connections sit in
+    # TIME_WAIT (about a minute); it never lets two programs listen on one port. Without it a restarted service
+    # fails with "Address already in use" until the browser's old connections time out. Windows is different (it
+    # would let a second copy share the port), so it stays off there, and server_bind below makes it exclusive.
+    allow_reuse_address = not sys.platform.startswith("win")
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
