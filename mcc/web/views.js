@@ -566,18 +566,21 @@ VIEWS.topology = {
   render(m) {
     this.sel = this.sel || "router";
     this.devs = this.devs || "show";
+    this.mode = this.mode || "tree";  // "tree": what hangs off what; "cabling": which port is plugged into which
     this.more = this.more || new Set();
     this.key = "";
     this.vb = null;
     m.innerHTML = `${connectBanner()}<div class="grid">
-      <section class="panel s8" data-pid="topo:map"><header><h2>Network topology</h2><span class="grow"></span><span class="hint" id="topo-src"></span>
+      <section class="panel s8" data-pid="topo:map"><header><h2 id="topo-title">Network topology</h2><span class="grow"></span><span class="hint" id="topo-src"></span>
+        <div class="seg" id="topo-mode" title="The map of what hangs off what, or the physical cabling: which port is plugged into which">
+          <button data-m="tree" class="${this.mode === "tree" ? "on" : ""}">Map</button><button data-m="cabling" class="${this.mode === "cabling" ? "on" : ""}">Cabling</button></div>
         <div class="seg" id="topo-devs" title="Show the devices, or only the router, switches and access points">
           <button data-d="show" class="${this.devs === "show" ? "on" : ""}">Devices</button><button data-d="hide" class="${this.devs === "hide" ? "on" : ""}">Infrastructure only</button></div>
         <button class="icon-btn" id="topo-fit" title="Fit the map to the panel" aria-label="Fit to view">${ICON.target}</button></header>
         <div class="topo-wrap" id="topo"><svg id="topo-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network topology"></svg>
-          <div class="topo-legend"><span><i class="lg-solid"></i>seen</span><span><i class="lg-dash"></i>best guess</span><span><i class="lg-down"></i>link down</span><span class="faint">line thickness = live rate</span><span id="topo-vlans" class="vl-chips"></span></div></div></section>
+          <div class="topo-legend" id="topo-legend"><span><i class="lg-solid"></i>seen</span><span><i class="lg-dash"></i>best guess</span><span><i class="lg-down"></i>link down</span><span class="faint">line thickness = live rate</span><span id="topo-vlans" class="vl-chips"></span></div></div></section>
       <section class="panel s4" data-pid="topo:detail"><header><h2 id="topo-dt">Details</h2></header><div class="body scroll" style="max-height:640px" id="topo-detail"><div class="note">Click the router, a switch or an access point.</div></div></section>
-      <section class="panel s8" data-pid="topo:links"><header><h2>Links</h2><span class="grow"></span><span class="hint">router, switches and access points, and what plugs into them</span></header>
+      <section class="panel s8" data-pid="topo:links"><header><h2 id="topo-links-title">Links</h2><span class="grow"></span><span class="hint" id="topo-links-hint">router, switches and access points, and what plugs into them</span></header>
         <div class="body flush scroll" style="max-height:460px" id="topo-links"></div></section>
       <section class="panel s4" data-pid="topo:how"><header><h2>How MCC knows</h2></header><div class="body" id="topo-how"></div></section>
     </div>`;
@@ -590,6 +593,16 @@ VIEWS.topology = {
       this.vb = null;
       this.draw();
     };
+    this.legendTree = $("#topo-legend", m).innerHTML;
+    $("#topo-mode", m).onclick = (e) => {
+      const b = e.target.closest("[data-m]");
+      if (!b || b.dataset.m === this.mode) return;
+      this.mode = b.dataset.m;
+      this.key = "";
+      this.vb = null;
+      $$("#topo-mode button").forEach((x) => x.classList.toggle("on", x === b));
+      this.load();
+    };
     $("#topo-fit", m).onclick = () => { this.vb = null; this.applyView(); };
     this.bindPanZoom($("#topo-svg", m));
     this.load();
@@ -601,6 +614,10 @@ VIEWS.topology = {
     try { d = await api.get("/api/topology"); } catch (e) { return; }
     if (!$("#topo-svg")) return;
     this.data = d;
+    if (this.mode === "cabling") {  // the cables, and what each carries (the VLAN analysis uses the same cables)
+      try { [this.cab, this.vl] = await Promise.all([api.get("/api/cabling"), api.get("/api/vlans")]); } catch (e) { return; }
+      if (!$("#topo-svg") || this.mode !== "cabling") return;
+    }
     this.draw();
   },
   shown() {
@@ -610,6 +627,12 @@ VIEWS.topology = {
   },
   draw() {
     if (!this.data) return;
+    $("#topo-devs").classList.toggle("hidden", this.mode === "cabling");
+    $("#topo-title").textContent = this.mode === "cabling" ? "Cabling" : "Network topology";
+    $("#topo-links-title").textContent = this.mode === "cabling" ? "Cables" : "Links";
+    $("#topo-links-hint").textContent = this.mode === "cabling" ? "port to port, as the devices name each other" : "router, switches and access points, and what plugs into them";
+    $("#topo-legend").innerHTML = this.mode === "cabling" ? this.cabLegend() : this.legendTree;
+    if (this.mode === "cabling") return this.drawCabling();
     const { nodes, by, links } = this.shown();
     const key = nodes.map((n) => n.id + ">" + n.parent + "@" + n.port).join("|") + "#" + [...this.more].join(",");
     if (key !== this.key) {  // the shape changed: lay it out again
@@ -840,6 +863,160 @@ VIEWS.topology = {
       ${kids.length ? `<h4 class="mini" style="margin-top:14px">Plugged into it · ${kids.length}</h4><table class="t"><tbody>${rows}</tbody></table>` : ""}`;
     $$("tr[data-node]", el).forEach((tr) => (tr.onclick = () => this.pick(tr.dataset.node)));
     $$("[data-port]", el).forEach((p) => (p.onclick = () => go("interfaces", { port: p.dataset.port })));
+  },
+  /* ---- Cabling: which port is plugged into which, from the devices' own neighbor tables (mcc/cabling.py) ---- */
+  cabLegend() {
+    return `<span><i class="cb-lg"></i>10G and up</span><span><i class="cb-lg slow"></i>100M (often a management cable)</span><span><i class="cb-lg down"></i>link down</span><span class="faint">click a cable for what it carries</span>`;
+  },
+  cabLayout() {
+    const c = this.cab, root = (c.devices.find((d) => d.key === "router") || c.devices[0] || {}).key;
+    const depth = new Map(root ? [[root, 0]] : []), order = [root];
+    for (let i = 0; i < order.length; i++) for (const l of c.links) for (const [s, o] of [["a", "b"], ["b", "a"]]) {
+      if (l[s].dev === order[i] && !depth.has(l[o].dev)) { depth.set(l[o].dev, depth.get(order[i]) + 1); order.push(l[o].dev); }
+    }
+    c.devices.forEach((d) => { if (!depth.has(d.key)) depth.set(d.key, 0); });
+    const nodes = c.devices.map((d) => ({ key: d.key, ep: false, depth: depth.get(d.key), top: [], bottom: [], d }));
+    c.endpoints.forEach((e) => {
+      const at = e.attached.filter((a) => depth.has(a.dev));
+      if (at.length) nodes.push({ key: e.key, ep: true, depth: Math.max(...at.map((a) => depth.get(a.dev))) + 1, top: [], bottom: [], d: e, at });
+    });
+    const by = new Map(nodes.map((n) => [n.key, n])), cables = [];
+    for (const l of c.links) {
+      const a = by.get(l.a.dev), b = by.get(l.b.dev);
+      if (!a || !b) continue;
+      const [p, ch] = a.depth <= b.depth ? [l.a, l.b] : [l.b, l.a];
+      cables.push({ id: l.id, link: l, up: p, down: ch });
+      by.get(p.dev).bottom.push({ cable: l.id, port: p.port });
+      by.get(ch.dev).top.push({ cable: l.id, port: ch.port });
+    }
+    for (const n of nodes) if (n.ep) for (const a of n.at) {
+      const id = `${n.key}@${a.dev}:${a.port || ""}`;
+      cables.push({ id, ep: n.key, up: { dev: a.dev, port: a.port }, down: { dev: n.key, port: a.remote_port }, link: null });
+      by.get(a.dev).bottom.push({ cable: id, port: a.port });
+      n.top.push({ cable: id, port: a.remote_port });
+    }
+    const H = 58, GY = 130, PIN = 86, GX = 34, rows = new Map();
+    nodes.forEach((n) => {
+      n.w = n.ep ? 168 : Math.max(200, PIN * (Math.max(n.top.length, n.bottom.length) + 1));  // room for every port label
+      if (!rows.has(n.depth)) rows.set(n.depth, []);
+      rows.get(n.depth).push(n);
+    });
+    const width = (r) => r.reduce((a, n) => a + n.w, 0) + GX * (r.length - 1), total = Math.max(...[...rows.values()].map(width));
+    [...rows.keys()].sort((a, b) => a - b).forEach((lvl) => {
+      const r = rows.get(lvl).sort((a, b) => (a.ep - b.ep) || a.d.name.localeCompare(b.d.name, undefined, { numeric: true }));
+      let x = (total - width(r)) / 2;
+      r.forEach((n) => { n.x = x; n.y = lvl * (H + GY); x += n.w + GX; });
+    });
+    const nat = (a, b) => String(a.port || "").localeCompare(String(b.port || ""), undefined, { numeric: true });
+    for (const n of nodes) for (const side of ["top", "bottom"]) {
+      n[side].sort(nat).forEach((pin, i) => { pin.x = n.x + ((i + 1) * n.w) / (n[side].length + 1); pin.y = side === "top" ? n.y : n.y + H; });
+    }
+    return { nodes, by, cables, H, w: total, h: (Math.max(...rows.keys()) + 1) * (H + GY) - GY };
+  },
+  cabVlans(link) {  // what the VLAN analysis says this cable carries, matched by its ends (not by id)
+    const vl = this.vl;
+    if (!vl || !link) return null;
+    const m = vl.links.find((x) => (x.a.dev === link.a.dev && x.a.port === link.a.port && x.b.dev === link.b.dev && x.b.port === link.b.port));
+    if (!m) return null;
+    return vl.vlans.map((v) => ({ id: v.id, name: v.name, st: v.links[m.id] || "absent" })).filter((v) => v.st !== "absent");
+  },
+  drawCabling() {
+    const svg = $("#topo-svg"), c = this.cab;
+    const nd = c.devices.length, ne = c.endpoints.length;
+    $("#topo-src").textContent = `${c.links.length} cable${c.links.length === 1 ? "" : "s"} · ${nd} device${nd === 1 ? "" : "s"} · ${ne} announcing`;
+    if (!c.devices.length) { svg.innerHTML = ""; this.key = ""; } else {
+      const L = this.cabLayout(), parts = [];
+      for (const cb of L.cables) {
+        const a = L.by.get(cb.up.dev), b = L.by.get(cb.down.dev);
+        const pa = a.bottom.find((p) => p.cable === cb.id), pb = b.top.find((p) => p.cable === cb.id);
+        if (!pa || !pb) continue;
+        const my = (pa.y + pb.y) / 2, l = cb.link;
+        const slow = l && /^(10|100)M$/.test(l.speed || ""), down = l && (l.a.running === false || l.b.running === false);
+        const speed = l ? l.speed : "";
+        const tip = l ? `${l.a.name} ${l.a.port || "?"}${l.a.comment ? " (" + l.a.comment + ")" : ""} ↔ ${l.b.name} ${l.b.port || "?"}${l.b.comment ? " (" + l.b.comment + ")" : ""} · ${speed || "speed unknown"} · ${l.evidence}`
+          : `${a.d.name} ${cb.up.port || "?"} ↔ ${b.d.name}${cb.down.port ? " " + cb.down.port : ""}`;
+        parts.push(`<g class="cb ${slow ? "slow" : ""} ${down ? "down" : ""} ${this.cabSel === cb.id ? "sel" : ""}" data-cable="${esc(cb.id)}">
+          <path class="cb-hit" d="M${pa.x},${pa.y} C${pa.x},${my} ${pb.x},${my} ${pb.x},${pb.y}"/><path class="cb-line" d="M${pa.x},${pa.y} C${pa.x},${my} ${pb.x},${my} ${pb.x},${pb.y}"/>
+          <text class="cb-port" x="${pa.x + 5}" y="${pa.y + 14}">${esc(cb.up.port || "?")}</text><text class="cb-port" x="${pb.x + 5}" y="${pb.y - 7}">${esc(cb.down.port || "")}</text>
+          ${speed ? `<g transform="translate(${(pa.x + pb.x) / 2},${my})"><rect x="-${6 + speed.length * 3.6}" y="-9" width="${12 + speed.length * 7.2}" height="18" rx="9"/><text y="4" text-anchor="middle">${esc(speed)}</text></g>` : ""}
+          <title>${esc(tip)}</title></g>`);
+      }
+      for (const n of L.nodes) {
+        const d = n.d, sub = n.ep ? (d.ip || d.platform || d.description) : [d.board, d.host].filter(Boolean).join(" · ");
+        parts.push(`<g class="cb-node ${n.ep ? "ep" : "t-" + esc(d.role)} ${this.cabSel === n.key ? "sel" : ""}" data-dev="${esc(n.key)}" data-ip="${esc(n.ep ? d.ip || "" : "")}" transform="translate(${n.x},${n.y})">
+          <rect width="${n.w}" height="${L.H}" rx="10"/><text class="vn-name" x="12" y="24">${esc(d.name.length > Math.floor(n.w / 8.2) ? d.name.slice(0, Math.floor(n.w / 8.2) - 1) + "…" : d.name)}</text>
+          <text class="vn-sub" x="12" y="43">${esc(String(sub || "").slice(0, Math.floor(n.w / 6.6)))}</text>
+          <title>${esc([d.name, d.board || d.platform, d.host || d.ip, d.mac, d.description].filter(Boolean).join("\n"))}</title></g>`);
+      }
+      const key = parts.join("");
+      if (key !== this.key) {
+        this.key = key;
+        this.bounds = { w: L.w, h: L.h + 40 };
+        svg.innerHTML = key;
+        if (!this.vb) this.applyView();
+        $$("[data-cable]", svg).forEach((g) => (g.onclick = () => { if (!this.dragged) { this.cabSel = g.dataset.cable; this.key = ""; this.draw(); } }));
+        $$("[data-dev]", svg).forEach((g) => (g.onclick = () => { if (this.dragged) return; this.cabSel = g.dataset.dev; this.key = ""; this.draw(); }));
+      }
+    }
+    this.drawCabDetail();
+    Live.set($("#topo-links"), this.cabLinksHtml(), (el) => $$("tr[data-cable]", el).forEach((tr) => (tr.onclick = () => { this.cabSel = tr.dataset.cable; this.key = ""; this.draw(); })));
+    Live.set($("#topo-how"), this.cabHowHtml());
+  },
+  drawCabDetail() {
+    const el = $("#topo-detail"), c = this.cab, sel = this.cabSel;
+    const link = c.links.find((l) => l.id === sel), dev = c.devices.find((d) => d.key === sel), ep = c.endpoints.find((e) => e.key === sel);
+    const end = (e) => `<tr><td><b>${esc(e.name)}</b></td><td class="mono">${esc(e.port || "?")}</td><td>${esc(e.comment || "")}</td><td>${esc(e.speed || "")}</td><td class="num">${e.mtu || ""}</td></tr>`;
+    let h = "";
+    if (link) {
+      $("#topo-dt").textContent = "Cable";
+      const v = this.cabVlans(link);
+      h = `<table class="t"><thead><tr><th>Device</th><th>Port</th><th>Label</th><th>Speed</th><th class="r">MTU</th></tr></thead><tbody>${end(link.a)}${end(link.b)}</tbody></table>
+        <dl class="kv" style="margin-top:8px"><dt>How MCC knows</dt><dd style="font-family:var(--sans)">${esc(link.evidence)}</dd></dl>
+        <h4 class="mini" style="margin-top:12px">VLANs on this cable${v ? " · " + v.length : ""}</h4>
+        ${v === null ? '<div class="note">No VLAN information for this cable: one end is a device MCC can\'t read VLANs from (SwOS).</div>'
+          : v.length ? `<div class="vl-chips">${v.map((x) => `<a class="pill ${["broken", "mismatch", "native-mismatch"].includes(x.st) ? "red" : ""}" href="#/vlans" title="${esc((VLAN_LINK[x.st] || ["", x.st])[1])}">${x.id} ${esc((VLAN_LINK[x.st] || [x.st])[0])}</a>`).join(" ")}</div>`
+            : '<div class="note">No VLAN crosses this cable.</div>'}`;
+    } else if (dev) {
+      $("#topo-dt").textContent = dev.name;
+      const mine = c.links.filter((l) => l.a.dev === dev.key || l.b.dev === dev.key);
+      const rows = mine.map((l) => { const me = l.a.dev === dev.key ? l.a : l.b, other = l.a.dev === dev.key ? l.b : l.a;
+        return `<tr class="click" data-cable="${esc(l.id)}"><td class="mono">${esc(me.port || "?")}</td><td>${esc(me.comment || "")}</td><td>${esc(l.speed || "")}</td><td>→ ${esc(other.name)} <span class="mono faint">${esc(other.port || "")}</span></td></tr>`; }).join("");
+      const eps = c.endpoints.flatMap((e) => e.attached.filter((a) => a.dev === dev.key).map((a) => ({ e, a })));
+      const prow = (name) => (dev.ports.find((p) => p.name === name) || {});
+      const erows = eps.map(({ e, a }) => `<tr><td class="mono">${esc(a.port || "?")}</td><td>${esc(prow(a.port).comment || "")}</td><td>${esc(prow(a.port).speed || "")}</td><td>→ ${esc(e.name)} <span class="mono faint">${esc(a.remote_port || "")}</span></td></tr>`).join("");
+      h = `<div class="note">${esc([dev.board, dev.host, dev.kind === "swos" ? "SwOS: no neighbor protocol, so its cables are read from its neighbors' tables" : ""].filter(Boolean).join(" · "))}</div>
+        <h4 class="mini" style="margin-top:10px">Cabled ports · ${mine.length + eps.length}</h4>
+        <table class="t"><thead><tr><th>Port</th><th>Label</th><th>Speed</th><th>Plugged into</th></tr></thead><tbody>${rows}${erows}</tbody></table>`;
+    } else if (ep) {
+      $("#topo-dt").textContent = ep.name;
+      h = `<dl class="kv">${ep.ip ? `<dt>Address</dt><dd>${esc(ep.ip)}</dd>` : ""}${ep.mac ? `<dt>MAC</dt><dd>${esc(ep.mac)}</dd>` : ""}
+        ${ep.platform ? `<dt>Platform</dt><dd style="font-family:var(--sans)">${esc(ep.platform)}</dd>` : ""}${ep.description ? `<dt>Says</dt><dd style="font-family:var(--sans)">${esc(ep.description)}</dd>` : ""}
+        <dt>Plugged into</dt><dd style="font-family:var(--sans)">${ep.attached.map((a) => `${esc((c.devices.find((d) => d.key === a.dev) || {}).name || a.dev)} <span class="mono">${esc(a.port || "?")}</span>${a.remote_port ? " ← its " + esc(a.remote_port) : ""}`).join("<br>")}</dd></dl>
+        ${ep.ip ? `<div class="btnrow" style="margin-top:10px"><button class="btn sm" id="cb-open">Open in MCC</button></div>` : ""}`;
+    } else {
+      $("#topo-dt").textContent = "Details";
+      h = '<div class="note">Click a cable, a switch or a device.</div>';
+    }
+    Live.set(el, h, (e) => {
+      $$("tr[data-cable]", e).forEach((tr) => (tr.onclick = () => { this.cabSel = tr.dataset.cable; this.key = ""; this.draw(); }));
+      const o = $("#cb-open", e); if (o && ep) o.onclick = () => openHost(ep.ip);
+    });
+  },
+  cabLinksHtml() {
+    const c = this.cab;
+    if (!c.links.length) return '<div class="note" style="padding:14px">No cables found between the devices MCC reads. It needs each device\'s neighbor table (LLDP or MNDP): check that neighbor discovery is on and that the account may read it.</div>';
+    const row = (l) => `<tr class="click ${this.cabSel === l.id ? "on" : ""}" data-cable="${esc(l.id)}"><td><b>${esc(l.a.name)}</b> <span class="mono faint">${esc(l.a.port || "?")}</span> <span class="faint">${esc(l.a.comment || "")}</span></td>
+      <td><b>${esc(l.b.name)}</b> <span class="mono faint">${esc(l.b.port || "?")}</span> <span class="faint">${esc(l.b.comment || "")}</span></td><td>${esc(l.speed || "")}</td>
+      <td>${l.a.running === false || l.b.running === false ? '<span class="pill red">down</span>' : '<span class="pill green">up</span>'}</td><td class="faint" style="font-size:12px">${esc(l.evidence)}</td></tr>`;
+    return `<table class="t"><thead><tr><th>From</th><th>To</th><th>Speed</th><th>State</th><th>How MCC knows</th></tr></thead><tbody>${c.links.map(row).join("")}</tbody></table>`;
+  },
+  cabHowHtml() {
+    const notes = (this.cab.notes || []).map((t) => `<div class="callout warn" style="margin-bottom:8px">${esc(t)}</div>`).join("");
+    return `${notes}<ul class="clues">
+      <li><span class="src">Neighbors</span><span>Each device lists what it hears on every port (LLDP, MNDP), with the sender's own port name. When two devices name each other's ports, that is the cable.</span></li>
+      <li><span class="src">Echoes</span><span>MNDP is forwarded by switches, so a device hears others several hops away. Those sightings are dropped when a switch in between proves they aren't next door.</span></li>
+      <li><span class="src">Two cables</span><span>Two devices can be cabled twice, for example a 10G data uplink and a 100M management cable. Both are shown.</span></li>
+      <li><span class="src">Devices</span><span>Hosts and access points that announce themselves are drawn on the port they were heard on. Ports use the labels set on the devices.</span></li></ul>`;
   },
   linksHtml() {
     const d = this.data;

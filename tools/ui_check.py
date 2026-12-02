@@ -942,6 +942,49 @@ def sc_vlans(d: Demo, c: Check) -> None:
         c(not b.errors, "no console errors: {}".format(b.errors[:3]))
 
 
+def sc_cabling(d: Demo, c: Check) -> None:
+    """Topology > Cabling: the physical cables, with ports at both ends. The demo's neighbor tables, then the live bug's
+    network (a CRS504 cabled to a CRS328 twice: a 10G data uplink and a 100M management cable)."""
+    with Browser(1600, 1100) as b:
+        b.nav(d.url + "#/topology")
+        c(b.until("document.querySelectorAll('#topo-svg .tnode').length >= 5", 15), "the Map view is still the default")
+        c(click(b, "#topo-mode [data-m=cabling]"), "switch to Cabling")
+        c(b.until("document.querySelector('#topo-title').textContent === 'Cabling' && document.querySelector('#topo-devs').classList.contains('hidden')", 10),
+          "the page says Cabling and drops the Map's device toggle")
+        c(b.until("document.querySelectorAll('#topo-svg .cb-node').length >= 1", 15), "the router is drawn")
+        shot(b, "cabling-demo")
+        sys.path.insert(0, str(ROOT / "tests"))
+        from run_tests import _cabling_net
+        from mcc import cabling as cab
+        devices, neighbors = _cabling_net()
+        out = cab.build(devices, neighbors)
+        out["devices"] = [{"key": x["key"], "name": x["name"], "role": "router" if x["key"] == "router" else "switch", "board": "", "host": x["host"],
+                           "kind": "routeros", "ports": [dict(name=p, **i) for p, i in x["ports"].items()]} for x in devices]
+        names = {x["key"]: x["name"] for x in devices}
+        for l in out["links"]:
+            for e in ("a", "b"):
+                l[e]["name"] = names[l[e]["dev"]]
+        real = d.hub.cabling_view
+        try:
+            d.hub.cabling_view = lambda: out
+            b.eval("VIEWS.topology.key = ''; VIEWS.topology.vb = null; VIEWS.topology.load()")
+            c(b.until("document.querySelectorAll('#topo-svg .cb').length === 4 && document.querySelectorAll('#topo-svg .cb-node').length === 4", 10),
+              "four cables (the router's uplink, the 10G data link, the management cable, the ESXi host's) and four boxes (three devices, one host)")
+            c(b.eval("!!document.querySelector('#topo-svg .cb.slow')"), "the 100M cable is drawn apart from the 10G one")
+            c(b.eval("[...document.querySelectorAll('#topo-svg .cb-port')].some(t => t.textContent === 'qsfp28-4-1') && [...document.querySelectorAll('#topo-svg .cb-port')].some(t => t.textContent === 'sfp-sfpplus3')"),
+              "the data uplink names its real ports at both ends")
+            c(b.eval("document.querySelectorAll('#topo-links tbody tr').length === 3"), "the three device-to-device cables are listed")
+            shot(b, "cabling-bug")
+            b.eval("document.querySelector('#topo-svg .cb[data-cable=\"L1\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")  # SVG has no .click()
+            c(b.until("document.querySelector('#topo-dt').textContent === 'Cable'", 5), "its detail opens")
+            c(click(b, "#topo-mode [data-m=tree]"), "back to the Map")
+            c(b.until("document.querySelector('#topo-title').textContent === 'Network topology' && document.querySelectorAll('#topo-svg .tnode').length >= 5", 10),
+              "the Map returns as it was")
+        finally:
+            d.hub.cabling_view = real
+        c(not b.errors, "no console errors: {}".format(b.errors[:3]))
+
+
 def sc_advisor(d: Demo, c: Check) -> None:
     """Advisor: findings, a fix from proposal to undo, the input form for SQM, and the connectivity check."""
     with Browser(1600, 1000) as b:
@@ -1007,7 +1050,7 @@ def sc_advisor(d: Demo, c: Check) -> None:
 SCENARIOS = {"pages": sc_pages, "advisor": sc_advisor, "identify": sc_identify, "identity-override": sc_identity_override, "setup": sc_setup, "respond": sc_respond, "ignore": sc_ignore, "layout": sc_layout, "globe-fade": sc_globe_fade, "theme": sc_theme, "update": sc_update, "types": sc_types, "drawer": sc_drawer, "phone": sc_phone,
              "light": sc_light, "offscreen": sc_offscreen,
              "single-out": sc_single_out, "globe-fit": sc_globe_fit,
-             "vpn": sc_vpn, "lan": sc_lan, "topology": sc_topology, "vlans": sc_vlans,
+             "vpn": sc_vpn, "lan": sc_lan, "topology": sc_topology, "cabling": sc_cabling, "vlans": sc_vlans,
              "threats-bulk": sc_threats_bulk}  # last: leaves ack'd/ignored threats and ignore rules behind
 
 

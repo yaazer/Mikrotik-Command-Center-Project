@@ -36,6 +36,7 @@ from .rosswitch import RouterOSSwitch, detect_os
 from .swos import SwOS, SwOSError
 from .traffic import TrafficModel, lan_flow_ends
 from . import topology
+from . import cabling
 from . import vlanconf
 from . import vlans
 from .util import in_networks, is_local_scope, ip_obj, parse_duration, parse_networks, to_bool, to_float, to_int
@@ -1401,6 +1402,50 @@ class Hub:
                         for link in [self.switches.get(c["id"])] if link is not None]
             return {"router": dict(self.vlan_conf), "switches": switches}
 
+    def cabling_view(self) -> Dict[str, Any]:
+        """What is cabled to what, from the devices' own neighbor tables (mcc/cabling.py), plus the end devices that
+        announced themselves. The router and RouterOS switches answer with a neighbor table; a SwOS switch can't."""
+        view = self.vlan_view()
+        devices: List[Dict[str, Any]] = []
+        neighbors: Dict[str, List[Dict[str, Any]]] = {}
+
+        def from_snapshot(key: str, name: str, role: str, host: str, snap: Dict[str, Any]) -> None:
+            ports = {i["name"]: {"comment": i.get("comment", ""), "speed": snap.get("rates", {}).get(i["name"], ""),
+                                 "running": i.get("running") in (True, "true"), "mtu": to_int(i.get("actual-mtu") or i.get("mtu"))}
+                     for i in snap.get("interfaces", []) if i.get("type") == "ether" and i.get("name")}
+            macs = {r.get("mac-address") for r in snap.get("interfaces", []) + snap.get("bridges", []) if r.get("mac-address")}
+            devices.append({"key": key, "name": name, "role": role, "host": host, "board": snap.get("board", ""),
+                            "kind": "routeros", "macs": macs, "ports": ports})
+            neighbors[key] = list(snap.get("neighbors") or [])
+
+        with self.lock:
+            router_name = self.router_info.get("identity") or "router"
+        if view["router"]:
+            from_snapshot("router", router_name, "router", self.router_host_ip, view["router"])
+        for sw in view["switches"]:
+            key, link = "sw:" + sw["id"], self.switches.get(sw["id"])
+            host = topology._host_ip(self.switch_cfg(sw["id"]).get("host", ""))
+            if sw["config"]:
+                from_snapshot(key, sw["label"], "switch", host, sw["config"])
+            elif link is not None and link.ports:  # SwOS: ports and MACs, but no neighbor protocol
+                devices.append({"key": key, "name": sw["label"], "role": "switch", "host": host, "kind": "swos",
+                                "board": link.sys.get("model", ""),
+                                "macs": {m for m in [link.sys.get("mac", "")] + list(link.sys.get("macs") or []) if m},
+                                "ports": {p["name"]: {"comment": p.get("comment", ""), "speed": p.get("speed", ""),
+                                                      "running": bool(p.get("link")), "mtu": 0} for p in link.ports}})
+        devices = vlans.tell_apart(devices)
+        out = cabling.build(devices, neighbors)
+        by_key = {d["key"]: d for d in devices}
+        out["devices"] = [{"key": d["key"], "name": d["name"], "role": d["role"], "board": d.get("board", ""),
+                           "host": d.get("host", ""), "kind": d["kind"],
+                           "ports": [dict(name=p, **info) for p, info in sorted(d["ports"].items(), key=lambda kv: vlans.natural_key(kv[0]))]}
+                          for d in devices]
+        out["at"] = time.time()
+        for l in out["links"]:
+            for end in ("a", "b"):
+                l[end]["name"] = by_key[l[end]["dev"]]["name"]
+        return out
+
     def vlan_analysis(self) -> Dict[str, Any]:
         """Where each VLAN goes and what is misconfigured (mcc/vlans.py), over the router and the managed switches
         MCC could read. A switch without a VLAN API (SwOS) is unknown: a VLAN that reaches it is not called broken."""
@@ -1426,13 +1471,21 @@ class Hub:
                             "host": cfg.get("host", ""), "board": (link.sys.get("model") if link else "") or "",
                             "status": status, "message": message, "snapshot": snap})
         have = {d["key"] for d in devices}
-        links = []
-        for n in sorted((n for n in topo["nodes"] if n.get("parent") and n["type"] == "switch" and n.get("managed")),
-                        key=lambda n: n["id"]):
-            if n["id"] in have and n["parent"] in have:
-                links.append({"id": "L{}".format(len(links) + 1), "a": {"dev": n["parent"], "port": n["port"]},
-                              "b": {"dev": n["id"], "port": n["local_port"]}})
-        return vlans.analyze(devices, links)
+        # the cables the devices name themselves (exact ports at both ends); where no neighbor table could be read, the
+        # topology's guess from MAC tables
+        links = [{"id": l["id"], "a": {"dev": l["a"]["dev"], "port": l["a"]["port"]}, "b": {"dev": l["b"]["dev"], "port": l["b"]["port"]}}
+                 for l in self.cabling_view()["links"] if l["a"]["dev"] in have and l["b"]["dev"] in have]
+        source = "neighbors"
+        if not links:
+            source = "mac-table"
+            for n in sorted((n for n in topo["nodes"] if n.get("parent") and n["type"] == "switch" and n.get("managed")),
+                            key=lambda n: n["id"]):
+                if n["id"] in have and n["parent"] in have:
+                    links.append({"id": "L{}".format(len(links) + 1), "a": {"dev": n["parent"], "port": n["port"]},
+                                  "b": {"dev": n["id"], "port": n["local_port"]}})
+        out = vlans.analyze(devices, links)
+        out["links_from"] = source
+        return out
 
     def topology_view(self) -> Dict[str, Any]:
         """The network's shape, for the Topology page (mcc/topology.py)."""

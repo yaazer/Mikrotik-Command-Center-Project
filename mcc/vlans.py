@@ -180,7 +180,7 @@ class Dev:
 # ----------------------------------------------------------------------------------------------
 # the analysis
 # ----------------------------------------------------------------------------------------------
-def _tell_apart(devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def tell_apart(devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Devices left at the default identity ("MikroTik") can't be told apart on a map. Every device whose name is
     shared gets its model added, and where that is shared too, its address: "MikroTik (CRS328-24P-4S+)"."""
     out = [dict(d, name=d.get("name") or d.get("host") or d["key"]) for d in devices]
@@ -197,7 +197,7 @@ def _tell_apart(devices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def analyze(devices: List[Dict[str, Any]], links_in: List[Dict[str, Any]]) -> Dict[str, Any]:
-    devices = _tell_apart(devices)
+    devices = tell_apart(devices)
     nodes: Dict[str, Dict[str, Any]] = {}
     devs: Dict[str, Dev] = {}
     for i, d in enumerate(devices):
@@ -383,6 +383,21 @@ def _vlans(devs: Dict[str, Dev], nodes: Dict[str, Dict[str, Any]], links: List[D
                 other = b["dev"] if da else a["dev"]
                 if dev_state.get(other) == "unknown":
                     dev_state[other] = "edge"
+
+        # Two devices cabled twice (a 10G data uplink and a 100M management cable): a VLAN the data link carries isn't
+        # broken because the other cable doesn't. It only is when no cable between the two carries it.
+        for l in links:
+            if link_state[l["id"]] not in ("broken", "dangling"):
+                continue
+            pair = {l["a"]["dev"], l["b"]["dev"]}
+            if any(o is not l and {o["a"]["dev"], o["b"]["dev"]} == pair and link_state[o["id"]] in CARRIES for o in links):
+                link_state[l["id"]] = "absent"
+                for table in (breaks, dangling):
+                    for key in [k for k in table if k[0] == l["id"]]:
+                        if vid in table[key]:
+                            table[key].remove(vid)
+                        if not table[key]:
+                            del table[key]
 
         # reachability from the gateway(s)
         reach: Set[str] = set(live_gw)

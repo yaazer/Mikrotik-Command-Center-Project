@@ -1014,6 +1014,26 @@ def t_vlans_unread_device_is_not_a_break():
 
 
 @test
+def t_vlans_second_cable_is_not_a_break():
+    """Two switches cabled twice: VLAN 20 crosses the 10G link, not the management cable. Nothing is broken."""
+    from mcc.vlans import analyze
+    devices, links = _vlan_net(fixed=True)
+    core, office = devices[1]["snapshot"], devices[2]["snapshot"]
+    for snap in (core, office):
+        snap["interfaces"].append({"name": "m1", "type": "ether", "running": "true", "disabled": "false", "mtu": "1500"})
+        snap["bridge_ports"].append({"interface": "m1", "bridge": "bridge", "pvid": "1", "frame-types": "admit-only-vlan-tagged",
+                                     "disabled": "false"})
+    core["bridge_vlans"][1]["tagged"] += ",m1"  # the core's end of the management cable is a member of VLAN 20; the office's isn't
+    links.append({"id": "L9", "a": {"dev": "core", "port": "m1"}, "b": {"dev": "office", "port": "m1"}})
+    out = analyze(devices, links)
+    v = {x["id"]: x for x in out["vlans"]}
+    eq((v[20]["links"]["L2"], v[20]["links"]["L9"]), ("tagged", "absent"), "the data link carries it; the other cable doesn't, and that's fine")
+    ok(not any(i["code"] in ("vlan-break", "dangling-tag") for i in out["issues"]), "no issue for it")
+    out = analyze(devices, [l for l in links if l["id"] != "L2"])  # without the data link, the same cable is a real break
+    ok(any(i["code"] == "vlan-break" and i["vlan"] == 20 for i in out["issues"]), "with no other cable, it is a break")
+
+
+@test
 def t_vlans_filtering_off():
     from mcc.vlans import analyze
     devices, links = _vlan_net(fixed=True)
@@ -1048,6 +1068,92 @@ def t_vlans_devices_sharing_a_name():
     eq(devices[0]["name"], "MikroTik", "the caller's list is left alone")
     devices[1].update(name="core")
     ok(analyze(devices, links)["devices"][1]["name"] == "core", "a device with its own name keeps it")
+
+
+def _cabling_net():
+    """The network from the live bug report: a router, a CRS328 and a CRS504. The two switches are cabled twice: a 10G
+    data uplink (CRS328 sfp-sfpplus3 to CRS504 qsfp28-4-1) and a 100M management cable (ether23 to ether1). MNDP is
+    forwarded, so the router also hears the CRS504 as if it were next door, and the CRS504 hears the router."""
+    def dev(key, name, host, macs, ports):
+        return {"key": key, "name": name, "host": host, "macs": set(macs),
+                "ports": {p: {"comment": c, "speed": sp, "running": True, "mtu": 1500} for p, c, sp in ports}}
+    devices = [
+        dev("router", "RB5009", "10.10.10.1", ["48:A9:8A:00:00:01", "48:A9:8A:00:00:02"],
+            [("sfp-sfpplus1", "to CRS328", "10G"), ("ether7", "", "1G")]),
+        dev("sw:sw7", "CRS328", "10.10.10.2", ["DC:2C:6E:00:07:00", "DC:2C:6E:00:07:23", "DC:2C:6E:00:07:31", "DC:2C:6E:00:07:33"],
+            [("sfp-sfpplus1", "Uplink RB5009", "10G"), ("sfp-sfpplus3", "Uplink CRS504", "10G"), ("ether23", "", "100M")]),
+        dev("sw:sw8", "CRS504", "10.10.10.3", ["F4:1E:57:00:08:00", "F4:1E:57:00:08:01", "F4:1E:57:00:08:41"],
+            [("ether1", "", "100M"), ("qsfp28-4-1", "10GB Uplink CRS328", "10G"), ("qsfp28-1-1", "EPYC 1 - Link A", "25G")])]
+    nb = lambda iface, mac, name, **kw: dict({"interface": iface, "mac-address": mac, "interface-name": name,  # noqa: E731
+                                              "platform": "MikroTik", "discovered-by": "mndp,lldp"}, **kw)
+    neighbors = {
+        "router": [nb("sfp-sfpplus1", "DC:2C:6E:00:07:31", "sfp-sfpplus1", identity="MikroTik"),
+                   nb("sfp-sfpplus1", "F4:1E:57:00:08:41", "qsfp28-4-1", identity="MikroTik")],  # forwarded: not adjacent
+        "sw:sw7": [nb("sfp-sfpplus1,br-core", "48:A9:8A:00:00:01", "sfp-sfpplus1", identity="MikroTik"),
+                   nb("sfp-sfpplus3,br-core", "F4:1E:57:00:08:41", "qsfp28-4-1", identity="MikroTik"),
+                   nb("ether23,br-core", "F4:1E:57:00:08:01", "ether1", identity="MikroTik")],
+        "sw:sw8": [nb("qsfp28-4-1,br-core", "DC:2C:6E:00:07:33", "sfp-sfpplus3", identity="MikroTik"),
+                   nb("ether1,br-core", "DC:2C:6E:00:07:23", "ether23", identity="MikroTik"),
+                   nb("qsfp28-4-1,br-core", "48:A9:8A:00:00:01", "sfp-sfpplus1", identity="MikroTik"),  # forwarded
+                   {"interface": "qsfp28-1-1,br-core", "mac-address": "00:50:56:AA:00:01", "identity": "esx-epyc1.lab",
+                    "platform": "VMware ESXi", "system-description": "VMware ESXi 9.0", "interface-name": "vmnic0",
+                    "discovered-by": "lldp", "address": "10.10.20.11"}]}
+    return devices, neighbors
+
+
+@test
+def t_cabling_exact_ports():
+    from mcc.cabling import build
+    devices, neighbors = _cabling_net()
+    out = build(devices, neighbors)
+    cables = sorted((l["a"]["dev"], l["a"]["port"], l["b"]["dev"], l["b"]["port"]) for l in out["links"])
+    eq(cables, [("router", "sfp-sfpplus1", "sw:sw7", "sfp-sfpplus1"),
+                ("sw:sw7", "ether23", "sw:sw8", "ether1"),
+                ("sw:sw7", "sfp-sfpplus3", "sw:sw8", "qsfp28-4-1")],
+       "three cables: the data uplink, the management cable, the router's uplink; no router-to-CRS504 link")
+    data = next(l for l in out["links"] if l["a"]["port"] == "sfp-sfpplus3")
+    eq((data["evidence"], data["speed"], data["a"]["comment"], data["b"]["comment"]),
+       ("both ends agree", "10G", "Uplink CRS504", "10GB Uplink CRS328"), "named from both ends, with the ports' own labels")
+    mgmt = next(l for l in out["links"] if l["a"]["port"] == "ether23")
+    eq(mgmt["speed"], "100M", "the management cable reads 100M")
+    eq([(e["name"], e["ip"], e["attached"]) for e in out["endpoints"]],
+       [("esx-epyc1.lab", "10.10.20.11", [{"dev": "sw:sw8", "port": "qsfp28-1-1", "remote_port": "vmnic0"}])],
+       "an ESXi host is an endpoint on the port it announced itself on")
+    eq(out["notes"], [], "every device gave a neighbor table")
+    seen = {(l["a"]["dev"], l["a"]["port"]) for l in out["links"]} | {(l["b"]["dev"], l["b"]["port"]) for l in out["links"]}
+    ok(("router", "ether7") not in seen, "a port nobody heard from has no link")
+
+
+@test
+def t_cabling_from_one_side_and_silent_devices():
+    from mcc.cabling import build
+    devices, neighbors = _cabling_net()
+    neighbors["sw:sw8"] = []  # the CRS504's table can't be read
+    out = build(devices, neighbors)
+    cables = {(l["a"]["port"], l["b"]["port"]): l["evidence"] for l in out["links"]}
+    eq(cables[("sfp-sfpplus3", "qsfp28-4-1")], "seen from CRS328 only", "one side is enough, and is said to be one side")
+    ok(any("CRS504" in n for n in out["notes"]), "and the page says whose table is missing")
+    ok(not any(l["a"]["dev"] == "router" and l["b"]["dev"] == "sw:sw8" for l in out["links"]),
+       "the forwarded sighting is still not a cable")
+
+
+@test
+def t_cabling_hub_and_api():
+    """The hub feeds the cabling from the live snapshots; the VLAN analysis uses its cables, and /api/cabling serves them."""
+    with Env() as e:
+        e.hub._poll_vlanconf(e.hub.ros, time.time())
+        c = e.hub.cabling_view()
+        eq([d["key"] for d in c["devices"]], ["router"], "the router (the demo's switches are SwOS and aren't read yet)")
+        ok(any(p["name"] == "sfp-sfpplus1" and p["speed"] == "10G" for p in c["devices"][0]["ports"]), "its ports, with link speed")
+        ok({x["name"] for x in c["endpoints"]} >= {"core-switch", "U6-Lite-Hall"}, "what announced itself to the router is an endpoint")
+        eq(e.hub.vlan_analysis()["links_from"], "mac-table", "no cables between managed devices: the analysis falls back to the topology")
+        httpd, _ = make_server(e.hub, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            st, body, _ = _req(httpd.server_address[1], "GET", "/api/cabling")
+            ok(st == 200 and body["devices"][0]["key"] == "router" and "links" in body, "GET /api/cabling")
+        finally:
+            httpd.shutdown()
 
 
 @test

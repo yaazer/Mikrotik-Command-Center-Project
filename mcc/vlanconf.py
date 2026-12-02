@@ -29,6 +29,9 @@ TABLES = [
     ("dhcp_servers", "/ip/dhcp-server", "name,interface,address-pool,disabled"),
     ("pools", "/ip/pool", "name,ranges"),
     ("hosts", "/interface/bridge/host", "mac-address,on-interface,bridge,vid,local,disabled"),
+    ("neighbors", "/ip/neighbor",
+     "interface,address,address6,mac-address,identity,platform,board,version,interface-name,system-caps,"
+     "system-description,discovered-by"),
 ]
 
 
