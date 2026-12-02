@@ -36,6 +36,7 @@ from .rosswitch import RouterOSSwitch, detect_os
 from .swos import SwOS, SwOSError
 from .traffic import TrafficModel, lan_flow_ends
 from . import topology
+from . import vlanconf
 from .util import in_networks, is_local_scope, ip_obj, parse_duration, parse_networks, to_bool, to_float, to_int
 
 HIST = 900  # points kept per series (30 min at the default 2 s poll)
@@ -55,6 +56,7 @@ class SwitchLink:
     """A switch MCC reads (never writes): its reader, state, ports, port history and learnt MAC table. Each is
     polled by its own thread, so a slow or unreachable switch never holds up the others."""
     TOPO_EVERY = 30.0
+    VLAN_EVERY = 60.0
 
     def __init__(self, sid: str) -> None:
         self.id = sid
@@ -66,6 +68,9 @@ class SwitchLink:
         self.hist: Dict[int, Deque[Tuple[float, float, float]]] = defaultdict(lambda: deque(maxlen=HIST))
         self.topo: Dict[str, Any] = {"hosts": [], "neighbors": [], "table": None}
         self.topo_at = 0.0
+        self.vlan: Dict[str, Any] = {}  # RouterOS switches only: the VLAN configuration (mcc/vlanconf.py)
+        self.vlan_at = 0.0
+        self.vlan_error = ""
         self.stop = threading.Event()
 
 
@@ -177,6 +182,7 @@ class Hub:
         self.name_memory = NameMemory(self.data_dir)  # names seen before: kept across restarts and DNS-cache expiry
         self.router_addrs: Set[str] = set()
         self.router_nets: List[Tuple[str, Any]] = []  # (interface, network)
+        self.vlan_conf: Dict[str, Any] = {}  # the router's VLAN configuration (mcc/vlanconf.py); {} until read
         self.addr_iface: Dict[str, str] = {}  # router address -> its interface
         self.vpn_peers: List[Dict[str, Any]] = []  # WireGuard peers
         self.gateways: Set[str] = set()
@@ -972,6 +978,7 @@ class Hub:
         self._run_tasks([("meta", lambda: 60, self._poll_meta), ("conns", p("conns_s"), self._poll_conns),
                          ("log", p("log_s"), self._poll_log), ("devices", p("devices_s"), self._poll_devices),
                          ("dns", p("dns_s"), self._poll_dns), ("vpn", lambda: 10, self._poll_vpn),
+                         ("vlanconf", lambda: 60, self._poll_vlanconf),
                          ("plexnet", p("plexnet_s"), self._poll_plex_net),
                          ("advisor", lambda: REFRESH_S, self._poll_advisor)], "slow")
 
@@ -1271,6 +1278,11 @@ class Hub:
                 dev["identity"] = apply_override(auto, self.overrides.get(mac))
         return self.identify_mac(mac)
 
+    def _poll_vlanconf(self, ros: RouterOS, now: float) -> None:
+        snap = vlanconf.collect(ros)  # network I/O: outside the lock
+        with self.lock:
+            self.vlan_conf = snap
+
     def _poll_dns(self, ros: RouterOS, now: float) -> None:
         rows: List[Dict[str, Any]] = []
         for path in ("/ip/dns/cache/all", "/ip/dns/cache"):  # "all" also lists the CNAME records that link a CDN name to the name asked for
@@ -1328,6 +1340,12 @@ class Hub:
                 if now - link.topo_at >= link.TOPO_EVERY and hasattr(sw, "topology"):
                     link.topo_at = now
                     link.topo = sw.topology()
+                if now - link.vlan_at >= link.VLAN_EVERY and hasattr(sw, "vlan_config"):
+                    link.vlan_at = now
+                    try:
+                        link.vlan, link.vlan_error = sw.vlan_config(), ""
+                    except RouterOSError as e:  # optional data: a refusal here must not mark the switch as failed
+                        link.vlan_error = str(e)
             except (SwOSError, RouterOSError) as e:
                 link.status.update({"state": "error", "error": str(e)})
             except Exception as e:
@@ -1372,6 +1390,15 @@ class Hub:
                             "ports": list(link.ports), **{k: link.status.get(k, "") for k in ("state", "error", "kind")},
                             "table": link.topo.get("table")})
         return out
+
+    def vlan_view(self) -> Dict[str, Any]:
+        """The VLAN configuration of the router and of each RouterOS switch, as read (mcc/vlanconf.py snapshots)."""
+        with self.lock:
+            switches = [{"id": c["id"], "label": self.switch_label(c["id"]), "config": dict(link.vlan),
+                         "error": link.vlan_error}
+                        for c in self.cfg.get("switches") or []
+                        for link in [self.switches.get(c["id"])] if link is not None]
+            return {"router": dict(self.vlan_conf), "switches": switches}
 
     def topology_view(self) -> Dict[str, Any]:
         """The network's shape, for the Topology page (mcc/topology.py)."""

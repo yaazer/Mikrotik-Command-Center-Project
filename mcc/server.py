@@ -300,6 +300,8 @@ def make_server(hub: Any, bind: str = "127.0.0.1", port: int = 8840, token: Opti
             return {"switches": hub.switches_view()}
         if path == "/api/topology":
             return hub.topology_view()
+        if path == "/api/vlanconf":
+            return hub.vlan_view()
         if path == "/api/ignore":
             return {"rules": hub.detector.suppressions_list()}
         if path == "/api/pins":

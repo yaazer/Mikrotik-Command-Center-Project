@@ -295,6 +295,14 @@ class World:
         self.add("/interface", {"name": IOT_VLAN, "type": "vlan", "running": True, "disabled": False, "rx-byte": 0,
                                 "tx-byte": 0, "rx-packet": 0, "tx-packet": 0, "comment": "IoT", "mtu": 1500})
         self.add("/ip/address", {"address": IOT_NET + "1/24", "network": IOT_NET + "0", "interface": IOT_VLAN})
+        # VLAN configuration, as a router with a filtering bridge reports it: the IoT VLAN is a VLAN interface on the
+        # bridge, tagged on the bridge itself and on the 10G uplink to the switch
+        self.add("/interface/bridge", {"name": "bridge", "vlan-filtering": True, "pvid": 1, "disabled": False,
+                                       "mac-address": "48:A9:8A:00:00:10", "comment": "defconf"})
+        self.add("/interface/vlan", {"name": IOT_VLAN, "vlan-id": 20, "interface": "bridge", "disabled": False,
+                                     "running": True, "mtu": 1500, "comment": "IoT"})
+        self.add("/interface/bridge/vlan", {"bridge": "bridge", "vlan-ids": "20", "tagged": "bridge,sfp-sfpplus1",
+                                            "untagged": "", "disabled": False, "dynamic": False})
         # LAN ports on the bridge: the RB5009's switch chip forwards between them in hardware
         for name in ROUTER_PORTS[1:]:
             self.add("/interface/bridge/port", {"interface": name, "bridge": "bridge", "hw": True, "hw-offload": True,

@@ -152,6 +152,11 @@ class RouterOSSwitch:
             pass
         return {"hosts": hosts, "neighbors": neighbors, "table": table}
 
+    def vlan_config(self) -> Dict[str, Any]:
+        """This switch's VLAN configuration: bridge, port and VLAN tables, addresses, link rates (mcc/vlanconf.py)."""
+        from . import vlanconf
+        return vlanconf.collect(self.ros)
+
     def probe(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"os": "routeros"}
         for path in ("/system/resource", "/interface"):

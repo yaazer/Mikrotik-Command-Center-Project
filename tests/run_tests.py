@@ -867,6 +867,67 @@ def t_names_survive_restart():
 
 
 @test
+def t_vlanconf_collect():
+    """The VLAN configuration is read from the router in one snapshot; a table the device won't give leaves it
+    empty and is noted, it doesn't fail the read."""
+    from mcc import vlanconf
+    from mcc.routeros import RouterOSError
+    with Env() as e:
+        snap = vlanconf.collect(e.ros())
+        eq(snap["identity"], "core-router", "who it is")
+        eq([b["name"] for b in snap["bridges"]], ["bridge"], "the bridge")
+        eq(snap["bridges"][0]["vlan-filtering"], "true", "with VLAN filtering on")
+        eq([(v["name"], v["vlan-id"], v["interface"]) for v in snap["vlans"]], [("vlan20-iot", "20", "bridge")], "VLAN interfaces")
+        eq((snap["bridge_vlans"][0]["vlan-ids"], snap["bridge_vlans"][0]["tagged"]), ("20", "bridge,sfp-sfpplus1"), "the bridge VLAN table")
+        ok(any(a["interface"] == "vlan20-iot" for a in snap["addresses"]), "addresses, to tie a VLAN to its gateway")
+        ok(snap["rates"].get("sfp-sfpplus1") == "10G", "link rates by port")
+        ok("bonding" in snap["errors"] and snap["bonding"] == [], "a table the router lacks: empty, and noted")
+
+        class Refusing:
+            def get(self, path, params=None):
+                raise RouterOSError("Unauthorized", 401)
+        try:
+            vlanconf.collect(Refusing())
+            ok(False, "a refused sign-in must raise")
+        except RouterOSError as err:
+            eq(err.status, 401, "a refused sign-in is raised, not hidden")
+
+
+@test
+def t_vlanconf_hub_and_api():
+    """The hub keeps the router's VLAN configuration fresh and serves it at /api/vlanconf, read-only."""
+    with Env() as e:
+        e.hub._poll_vlanconf(e.hub.ros, time.time())
+        v = e.hub.vlan_view()
+        eq(v["router"]["identity"], "core-router", "the router's snapshot")
+        eq(v["switches"], [], "no RouterOS switches in the demo: the SwOS ones have no VLAN API")
+        httpd, _ = make_server(e.hub, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        port = httpd.server_address[1]
+        try:
+            st, body, _ = _req(port, "GET", "/api/vlanconf")
+            ok(st == 200 and body["router"]["bridges"][0]["name"] == "bridge", "GET /api/vlanconf")
+            st, _, _ = _req(port, "POST", "/api/vlanconf", {}, {"X-MCC": "1"})
+            ok(st >= 400, "and nothing can be written through it")
+        finally:
+            httpd.shutdown()
+
+
+@test
+def t_vlanconf_routeros_switch():
+    """A RouterOS switch reads its VLAN configuration the same way (the simulated router stands in for one)."""
+    from mcc.rosswitch import RouterOSSwitch
+    with Env() as e:
+        sw = RouterOSSwitch("127.0.0.1:{}".format(e.router.server_address[1]), "admin", "demo", "http")
+        try:
+            snap = sw.vlan_config()
+            eq(snap["bridge_vlans"][0]["vlan-ids"], "20", "the switch's bridge VLAN table")
+            ok(snap["interfaces"], "and its interfaces")
+        finally:
+            sw.close()
+
+
+@test
 def t_dns_cname_chain():
     class FakeRos:
         def get_list(self, path):
