@@ -1443,7 +1443,7 @@ class Hub:
             neighbors = list(self.neighbors)
             info = dict(self.router_info)
         rates = {h["ip"]: (h.get("up", 0.0), h.get("down", 0.0)) for h in self.last_hosts}
-        out = topology.build(info, ifaces, devices, neighbors, switches, rates, self.vpn_ifaces())
+        out = topology.build(info, ifaces, devices, neighbors, switches, rates, self.vpn_ifaces(), self._segment_of)
         out["at"] = time.time()
         return out
 
