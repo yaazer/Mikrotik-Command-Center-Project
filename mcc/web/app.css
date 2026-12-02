@@ -954,7 +954,14 @@ body[data-motion="off"] .tlink .tl-flow { animation: none; opacity: 0; }
 .kv td { padding: 6px 0; font-family: var(--mono); font-size: 12.5px; }
 
 /* ---- Topology > Cabling: cables are lines between port pins; colours are tokens ---- */
-.cb-line { fill: none; stroke: var(--accent); stroke-width: 3.2; pointer-events: none; }
+/* each router or switch has a hue (--ch, set per device in views.js): its cables, its card outline and the bus to its own cards share it */
+.cb-line { fill: none; stroke: oklch(0.78 0.14 var(--ch, 215)); stroke-width: 3.2; pointer-events: none; }
+:root[data-theme="light"] .cb-line { stroke: oklch(0.58 0.15 var(--ch, 215)); }
+.cb-bus path { fill: none; stroke: oklch(0.78 0.14 var(--ch, 215)); stroke-width: 2; stroke-linejoin: round; opacity: .9; }
+:root[data-theme="light"] .cb-bus path { stroke: oklch(0.58 0.15 var(--ch, 215)); }
+.cb-bus text { font: 10.5px var(--mono) !important; fill: var(--muted) !important; stroke: none; }
+.topo-legend .cb-dot { display: inline-block; width: 10px; height: 10px; border: 0; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: oklch(0.78 0.14 var(--ch, 215)); }
+:root[data-theme="light"] .topo-legend .cb-dot { background: oklch(0.58 0.15 var(--ch, 215)); }
 .cb-hit { fill: none; stroke: transparent; stroke-width: 16; cursor: pointer; }
 .cb.slow .cb-line { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 6 4; }
 .cb.down .cb-line { stroke: var(--crit); stroke-dasharray: 6 4; }
@@ -966,7 +973,8 @@ body[data-motion="off"] .tlink .tl-flow { animation: none; opacity: 0; }
 .cb-node { cursor: pointer; }
 .cb-node rect { fill: var(--panel-hi); stroke: var(--line); stroke-width: 1.4; }
 .cb-node:hover rect, .cb-node.sel rect { stroke: var(--accent); stroke-width: 2.4; }
-.cb-node.t-router rect { stroke: var(--ok); }
+.cb-node.t-router rect, .cb-node.t-switch rect { stroke: oklch(0.78 0.14 var(--ch, 215)); stroke-width: 2.4; }
+:root[data-theme="light"] .cb-node.t-router rect, :root[data-theme="light"] .cb-node.t-switch rect { stroke: oklch(0.58 0.15 var(--ch, 215)); }
 .cb-node.ep rect { stroke-dasharray: 4 3; }
 .cb-lg { display: inline-block; width: 22px; height: 0; border-top: 3px solid var(--accent); vertical-align: middle; margin-right: 6px; }
 .cb-lg.slow { border-color: var(--muted); border-top-style: dashed; } .cb-lg.down { border-color: var(--crit); border-top-style: dashed; }
