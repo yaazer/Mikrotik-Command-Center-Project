@@ -561,7 +561,7 @@ const TOPO_ICON = {
   ap: '<circle cx="12" cy="15" r="1.6"/><path d="M8.5 11.5a5 5 0 0 1 7 0M6 9a8.5 8.5 0 0 1 12 0"/><path d="M12 16.6V21"/>',
   unknown: '<rect x="3" y="8" width="18" height="8" rx="1.5" stroke-dasharray="3 2"/><path d="M10.2 10.8a1.9 1.9 0 1 1 2.4 1.8v.7M12.6 14.6h.01"/>',
 };
-const TOPO = { BOX_W: 184, BOX_H: 58, GAP: 28, LEVEL: 118, DEV_H: 30, DEV_W: 190, STACK: 14 };
+const TOPO = { BOX_W: 184, BOX_H: 58, GAP: 28, LEVEL: 118, DEV_H: 42, DEV_W: 230, STACK: 14 };
 VIEWS.topology = {
   render(m) {
     this.sel = this.sel || "router";
@@ -575,7 +575,7 @@ VIEWS.topology = {
           <button data-d="show" class="${this.devs === "show" ? "on" : ""}">Devices</button><button data-d="hide" class="${this.devs === "hide" ? "on" : ""}">Infrastructure only</button></div>
         <button class="icon-btn" id="topo-fit" title="Fit the map to the panel" aria-label="Fit to view">${ICON.target}</button></header>
         <div class="topo-wrap" id="topo"><svg id="topo-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network topology"></svg>
-          <div class="topo-legend"><span><i class="lg-solid"></i>seen</span><span><i class="lg-dash"></i>best guess</span><span><i class="lg-down"></i>link down</span><span class="faint">line thickness = live rate</span></div></div></section>
+          <div class="topo-legend"><span><i class="lg-solid"></i>seen</span><span><i class="lg-dash"></i>best guess</span><span><i class="lg-down"></i>link down</span><span class="faint">line thickness = live rate</span><span id="topo-vlans" class="vl-chips"></span></div></div></section>
       <section class="panel s4" data-pid="topo:detail"><header><h2 id="topo-dt">Details</h2></header><div class="body scroll" style="max-height:640px" id="topo-detail"><div class="note">Click the router, a switch or an access point.</div></div></section>
       <section class="panel s8" data-pid="topo:links"><header><h2>Links</h2><span class="grow"></span><span class="hint">router, switches and access points, and what plugs into them</span></header>
         <div class="body flush scroll" style="max-height:460px" id="topo-links"></div></section>
@@ -699,7 +699,8 @@ VIEWS.topology = {
         parts.push(`<g class="tdev" data-id="${esc(n.id)}" data-ip="${esc(n.ip || "")}"><path class="tl-tick" d="M${p.x + 10},${y} H${p.x + 22}"/>
           <circle cx="${p.x + 28}" cy="${y}" r="5"/><g transform="translate(${p.x + 38},${y - 8}) scale(0.68)" class="tdev-ic">${(Ident.ICONS[n.kind] || Ident.ICONS.unknown)}</g>
           <text class="td-label" x="${p.x + 58}" y="${y - 1}">${esc(n.label.length > 22 ? n.label.slice(0, 21) + "…" : n.label)}</text>
-          <text class="td-sub" x="${p.x + 58}" y="${y + 11}"></text><title>${esc([n.label, n.ip, n.mac, n.guess].filter(Boolean).join(" · "))}</title></g>`);
+          <text class="td-addr" x="${p.x + 58}" y="${y + 11}"></text><text class="td-sub" x="${p.x + 58}" y="${y + 23}"></text>
+          <title>${esc([n.label, n.ip, n.vlan, n.mac, n.guess].filter(Boolean).join(" · "))}</title></g>`);
         continue;
       }
       const x = p.x - TOPO.BOX_W / 2, y = p.y;
@@ -737,6 +738,8 @@ VIEWS.topology = {
       t.textContent = l.up === false ? "link down" : [l.speed, l.down_bps != null ? `↓${fmt.bps(l.down_bps)} ↑${fmt.bps(l.up_bps || 0)}` : ""].filter(Boolean).join("  ");
     });
     const byId = new Map(nodes.map((n) => [n.id, n]));
+    // one hue per VLAN, spread round the wheel in name order, so two neighbours never read alike
+    const hues = new Map((this.data.vlans || []).map((v, i) => [v.name, Math.round((i * 137.5 + 25) % 360)]));
     $$(".tdev", svg).forEach((g) => {
       const n = byId.get(g.dataset.id), l = links.get(g.dataset.id);
       if (!n || !l) return;
@@ -744,7 +747,13 @@ VIEWS.topology = {
       g.classList.toggle("guess", !!l.inferred);
       const rate = l.down_bps != null ? `↓${fmt.bps(l.down_bps)} ↑${fmt.bps(l.up_bps || 0)}` : "";
       $(".td-sub", g).textContent = [l.port, l.up === false ? "link down" : rate].filter(Boolean).join(" · ");
+      // the name is the top line; below it where the device lives: IP (or MAC, when MCC never saw one) and VLAN
+      $(".td-addr", g).textContent = [n.ip || n.mac, n.vlan ? n.vlan.replace(/^vlan/i, "") : ""].filter(Boolean).join(" · ");
+      if (n.vlan && hues.has(n.vlan)) g.style.setProperty("--vh", hues.get(n.vlan)); else g.style.removeProperty("--vh");
+      g.classList.toggle("has-vlan", !!n.vlan && hues.has(n.vlan));
     });
+    const chips = $("#topo-vlans");
+    if (chips) Live.set(chips, (this.data.vlans || []).map((v) => `<span class="vl-chip" style="--vh:${hues.get(v.name)}"><i></i>${esc(v.name)} <b>${v.devices}</b></span>`).join(""));
     $$(".tnode", svg).forEach((g) => {
       const n = byId.get(g.dataset.id);
       if (!n) return;

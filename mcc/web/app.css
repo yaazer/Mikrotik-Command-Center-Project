@@ -885,6 +885,14 @@ h4.mini { margin: 0 0 8px; font-size: 11px; letter-spacing: .1em; text-transform
 .tdev:hover .td-label { fill: var(--accent); }
 .td-label { font-size: 12px; }
 .td-sub { font: 10.5px var(--mono) !important; fill: var(--faint) !important; }
+.td-addr { font: 10.5px var(--mono) !important; fill: var(--muted) !important; }
+/* a device's dot takes its VLAN's hue (set per VLAN in views.js); without a VLAN it keeps the accent */
+.tdev.has-vlan circle { stroke: oklch(0.78 0.14 var(--vh)); }
+:root[data-theme="light"] .tdev.has-vlan circle { stroke: oklch(0.58 0.15 var(--vh)); }
+.vl-chips { display: inline-flex; gap: 10px; flex-wrap: wrap; }
+.vl-chip i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; border: 1.5px solid oklch(0.78 0.14 var(--vh)); }
+:root[data-theme="light"] .vl-chip i { border-color: oklch(0.58 0.15 var(--vh)); }
+.vl-chip b { font-weight: 600; color: var(--text); }
 .tl-more { font-size: 11.5px; fill: var(--accent) !important; cursor: pointer; }
 .topo-legend { position: absolute; left: 12px; bottom: 10px; display: flex; gap: 14px; font-size: 11.5px; color: var(--muted);
                background: oklch(from var(--bg) l c h / 0.7); padding: 4px 10px; border-radius: 8px; flex-wrap: wrap; }

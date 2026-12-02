@@ -16,7 +16,7 @@ off a "switch or access point" placeholder, and a link that is a guess is marked
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from .util import ip_obj
 
@@ -40,11 +40,13 @@ def _host_ip(host: str) -> str:
 
 def build(router: Dict[str, Any], ifaces: List[Dict[str, Any]], devices: List[Dict[str, Any]],
           neighbors: List[Dict[str, Any]], switches: List[Dict[str, Any]],
-          host_rates: Optional[Dict[str, Tuple[float, float]]] = None, vpn: Iterable[str] = ()) -> Dict[str, Any]:
+          host_rates: Optional[Dict[str, Tuple[float, float]]] = None, vpn: Iterable[str] = (),
+          segment_of: Optional[Callable[[str], str]] = None) -> Dict[str, Any]:
     """router: {identity, board, version}; ifaces: the router's interfaces (name, type, running, disabled, rx_bps,
     tx_bps, mac, wan); devices: hub device records (mac, ip, name, hostname, port, identity); neighbors: the
     router's /ip/neighbor rows; switches: [{id, label, host, state, error, kind, sys, ports, topo: {hosts: [(mac,
-    port)], neighbors, table}, uplink: {parent, port, local_port}}]; host_rates: ip -> (up, down) Internet bps."""
+    port)], neighbors, table}, uplink: {parent, port, local_port}}]; host_rates: ip -> (up, down) Internet bps;
+    segment_of: ip -> the router interface (VLAN) whose network holds it, "" if none."""
     host_rates = host_rates or {}
     vpn = set(vpn)
     nodes: Dict[str, Dict[str, Any]] = {}
@@ -184,7 +186,8 @@ def build(router: Dict[str, Any], ifaces: List[Dict[str, Any]], devices: List[Di
         ident = d.get("identity") or {}
         dn = node("dev:" + mac, type="device", label=d.get("name") or d.get("hostname") or (
             ident.get("label") if ident.get("confidence") not in (None, "none") else "") or ip or mac,
-                  ip=ip, mac=mac, kind=ident.get("kind", ""), guess=ident.get("label", ""))
+                  ip=ip, mac=mac, kind=ident.get("kind", ""), guess=ident.get("label", ""),
+                  vlan=(segment_of(ip) if segment_of and ip else "") or "")
         loc = [(sid, p) for sid, p in located(mac) if p not in trunk.get("sw:" + sid, set())]
         if loc:
             sid, p = loc[0]
@@ -248,5 +251,10 @@ def build(router: Dict[str, Any], ifaces: List[Dict[str, Any]], devices: List[Di
     for n in nodes.values():
         n["children"] = sum(1 for m in nodes.values() if m["parent"] == n["id"])
     order = {"internet": 0, "router": 1, "switch": 2, "ap": 3, "unknown": 4, "device": 5}
+    counts: Dict[str, int] = defaultdict(int)
+    for n in nodes.values():
+        if n["type"] == "device" and n.get("vlan"):
+            counts[n["vlan"]] += 1
+    vlans = [{"name": k, "devices": counts[k]} for k in sorted(counts)]
     return {"nodes": sorted(nodes.values(), key=lambda n: (order.get(n["type"], 9), n["label"].lower())),
-            "links": links, "notes": notes}
+            "links": links, "notes": notes, "vlans": vlans}

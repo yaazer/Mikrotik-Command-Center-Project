@@ -1655,6 +1655,13 @@ def t_topology_build():
     ok(by3["dev:AA:00:00:00:00:10"]["parent"] == "sw:sw1" and by3["dev:AA:00:00:00:00:10"]["inferred"],
        "no MAC table: devices on the switch's router port hang off it, as a guess")
     ok(any("no MAC table" in n for n in t3["notes"]), "and the page says why")
+    seg = {"10.0.0.10": "vlan10-lan", "10.0.0.30": "vlan10-lan", "10.0.0.50": "vlan20-iot"}.get
+    t4 = build({"identity": "gw"}, ifaces, devices, neighbors, [core, office], None, (), seg)
+    by4 = {n["id"]: n for n in t4["nodes"]}
+    eq((by4["dev:AA:00:00:00:00:10"]["vlan"], by4["dev:AA:00:00:00:00:50"]["vlan"], by4["dev:AA:00:00:00:00:20"]["vlan"]),
+       ("vlan10-lan", "vlan20-iot", ""), "a device's VLAN is the router interface owning its address; none if unknown")
+    eq(t4["vlans"], [{"name": "vlan10-lan", "devices": 2}, {"name": "vlan20-iot", "devices": 1}], "the VLANs in use, with counts")
+    eq(by["dev:AA:00:00:00:00:10"]["vlan"], "", "no VLAN lookup given: nothing claimed")
 
 
 @test
