@@ -885,6 +885,14 @@ h4.mini { margin: 0 0 8px; font-size: 11px; letter-spacing: .1em; text-transform
 .tdev:hover .td-label { fill: var(--accent); }
 .td-label { font-size: 12px; }
 .td-sub { font: 10.5px var(--mono) !important; fill: var(--faint) !important; }
+.td-addr { font: 10.5px var(--mono) !important; fill: var(--muted) !important; }
+/* a device's dot takes its VLAN's hue (set per VLAN in views.js); without a VLAN it keeps the accent */
+.tdev.has-vlan circle { stroke: oklch(0.78 0.14 var(--vh)); }
+:root[data-theme="light"] .tdev.has-vlan circle { stroke: oklch(0.58 0.15 var(--vh)); }
+.vl-chips { display: inline-flex; gap: 10px; flex-wrap: wrap; }
+.vl-chip i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; border: 1.5px solid oklch(0.78 0.14 var(--vh)); }
+:root[data-theme="light"] .vl-chip i { border-color: oklch(0.58 0.15 var(--vh)); }
+.vl-chip b { font-weight: 600; color: var(--text); }
 .tl-more { font-size: 11.5px; fill: var(--accent) !important; cursor: pointer; }
 .topo-legend { position: absolute; left: 12px; bottom: 10px; display: flex; gap: 14px; font-size: 11.5px; color: var(--muted);
                background: oklch(from var(--bg) l c h / 0.7); padding: 4px 10px; border-radius: 8px; flex-wrap: wrap; }
@@ -944,3 +952,25 @@ body[data-motion="off"] .tlink .tl-flow { animation: none; opacity: 0; }
 .vl-lg.ls-edge { border-color: var(--accent); border-top-style: dotted; }
 .kv { width: 100%; border-collapse: collapse; } .kv th { text-align: left; font-weight: 500; color: var(--muted); padding: 6px 16px 6px 0; vertical-align: top; white-space: nowrap; width: 1%; }
 .kv td { padding: 6px 0; font-family: var(--mono); font-size: 12.5px; }
+
+/* ---- Topology > Cabling: cables are lines between port pins; colours are tokens ---- */
+.cb-line { fill: none; stroke: var(--accent); stroke-width: 3.2; pointer-events: none; }
+.cb-hit { fill: none; stroke: transparent; stroke-width: 16; cursor: pointer; }
+.cb.slow .cb-line { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 6 4; }
+.cb.down .cb-line { stroke: var(--crit); stroke-dasharray: 6 4; }
+.cb:hover .cb-line, .cb.sel .cb-line { stroke-width: 5; }
+.cb.sel .cb-line { stroke: var(--text); }
+.cb rect { fill: var(--panel); stroke: var(--line); pointer-events: none; }
+.cb text { font: 600 10.5px var(--mono) !important; pointer-events: none; }
+.cb .cb-port { font-weight: 400 !important; fill: var(--muted) !important; }
+.cb-node { cursor: pointer; }
+.cb-node rect { fill: var(--panel-hi); stroke: var(--line); stroke-width: 1.4; }
+.cb-node:hover rect, .cb-node.sel rect { stroke: var(--accent); stroke-width: 2.4; }
+.cb-node.t-router rect { stroke: var(--ok); }
+.cb-node.ep rect { stroke-dasharray: 4 3; }
+.cb-lg { display: inline-block; width: 22px; height: 0; border-top: 3px solid var(--accent); vertical-align: middle; margin-right: 6px; }
+.cb-lg.slow { border-color: var(--muted); border-top-style: dashed; } .cb-lg.down { border-color: var(--crit); border-top-style: dashed; }
+.seg.hidden { display: none; }
+.cb-node.port rect { stroke-dasharray: 2 4; }
+.cb-node.quiet { opacity: .7; }
+.vl-issue.expected { opacity: .6; }

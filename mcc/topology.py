@@ -16,7 +16,7 @@ off a "switch or access point" placeholder, and a link that is a guess is marked
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from .util import ip_obj
 
@@ -40,11 +40,13 @@ def _host_ip(host: str) -> str:
 
 def build(router: Dict[str, Any], ifaces: List[Dict[str, Any]], devices: List[Dict[str, Any]],
           neighbors: List[Dict[str, Any]], switches: List[Dict[str, Any]],
-          host_rates: Optional[Dict[str, Tuple[float, float]]] = None, vpn: Iterable[str] = ()) -> Dict[str, Any]:
+          host_rates: Optional[Dict[str, Tuple[float, float]]] = None, vpn: Iterable[str] = (),
+          segment_of: Optional[Callable[[str], str]] = None) -> Dict[str, Any]:
     """router: {identity, board, version}; ifaces: the router's interfaces (name, type, running, disabled, rx_bps,
     tx_bps, mac, wan); devices: hub device records (mac, ip, name, hostname, port, identity); neighbors: the
     router's /ip/neighbor rows; switches: [{id, label, host, state, error, kind, sys, ports, topo: {hosts: [(mac,
-    port)], neighbors, table}, uplink: {parent, port, local_port}}]; host_rates: ip -> (up, down) Internet bps."""
+    port)], neighbors, table}, uplink: {parent, port, local_port}}]; host_rates: ip -> (up, down) Internet bps;
+    segment_of: ip -> the router interface (VLAN) whose network holds it, "" if none."""
     host_rates = host_rates or {}
     vpn = set(vpn)
     nodes: Dict[str, Dict[str, Any]] = {}
@@ -139,7 +141,11 @@ def build(router: Dict[str, Any], ifaces: List[Dict[str, Any]], devices: List[Di
             others = {t for t, _ in cands}
             best = [(t, p) for t, p in cands if not any(m2 in sw_macs.get(o, set()) for o in others if o != t
                                                        for m2, p2 in tables[t] if p2 == p)]
-            t, p = (best or cands)[0]
+            # A switch has a MAC per port (its management port, its bridge...), and a parent switch can learn several
+            # of them on different ports: the data uplink and, say, a 100M management cable. The uplink is the port
+            # with the most devices behind it; a tie goes to the lowest name, so the answer never depends on set order.
+            behind = {(t2, p2): sum(1 for _, q in tables[t2] if q == p2) for t2, p2 in set(best or cands)}
+            t, p = sorted(set(best or cands), key=lambda tp: (-behind[tp], tp))[0]
             n.update(parent="sw:" + t, port=p, how="MAC table of {}".format(nodes["sw:" + t]["label"]))
             continue
         nb = sw_nb.get(sid)
@@ -184,7 +190,8 @@ def build(router: Dict[str, Any], ifaces: List[Dict[str, Any]], devices: List[Di
         ident = d.get("identity") or {}
         dn = node("dev:" + mac, type="device", label=d.get("name") or d.get("hostname") or (
             ident.get("label") if ident.get("confidence") not in (None, "none") else "") or ip or mac,
-                  ip=ip, mac=mac, kind=ident.get("kind", ""), guess=ident.get("label", ""))
+                  ip=ip, mac=mac, kind=ident.get("kind", ""), guess=ident.get("label", ""),
+                  vlan=(segment_of(ip) if segment_of and ip else "") or "")
         loc = [(sid, p) for sid, p in located(mac) if p not in trunk.get("sw:" + sid, set())]
         if loc:
             sid, p = loc[0]
@@ -248,5 +255,10 @@ def build(router: Dict[str, Any], ifaces: List[Dict[str, Any]], devices: List[Di
     for n in nodes.values():
         n["children"] = sum(1 for m in nodes.values() if m["parent"] == n["id"])
     order = {"internet": 0, "router": 1, "switch": 2, "ap": 3, "unknown": 4, "device": 5}
+    counts: Dict[str, int] = defaultdict(int)
+    for n in nodes.values():
+        if n["type"] == "device" and n.get("vlan"):
+            counts[n["vlan"]] += 1
+    vlans = [{"name": k, "devices": counts[k]} for k in sorted(counts)]
     return {"nodes": sorted(nodes.values(), key=lambda n: (order.get(n["type"], 9), n["label"].lower())),
-            "links": links, "notes": notes}
+            "links": links, "notes": notes, "vlans": vlans}

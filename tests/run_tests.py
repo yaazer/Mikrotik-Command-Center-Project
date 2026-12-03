@@ -1014,6 +1014,87 @@ def t_vlans_unread_device_is_not_a_break():
 
 
 @test
+def t_vlans_second_cable_is_not_a_break():
+    """Two switches cabled twice: VLAN 20 crosses the 10G link, not the management cable. Nothing is broken."""
+    from mcc.vlans import analyze
+    devices, links = _vlan_net(fixed=True)
+    core, office = devices[1]["snapshot"], devices[2]["snapshot"]
+    for snap in (core, office):
+        snap["interfaces"].append({"name": "m1", "type": "ether", "running": "true", "disabled": "false", "mtu": "1500"})
+        snap["bridge_ports"].append({"interface": "m1", "bridge": "bridge", "pvid": "1", "frame-types": "admit-only-vlan-tagged",
+                                     "disabled": "false"})
+    core["bridge_vlans"][1]["tagged"] += ",m1"  # the core's end of the management cable is a member of VLAN 20; the office's isn't
+    links.append({"id": "L9", "a": {"dev": "core", "port": "m1"}, "b": {"dev": "office", "port": "m1"}})
+    out = analyze(devices, links)
+    v = {x["id"]: x for x in out["vlans"]}
+    eq((v[20]["links"]["L2"], v[20]["links"]["L9"]), ("tagged", "absent"), "the data link carries it; the other cable doesn't, and that's fine")
+    ok(not any(i["code"] in ("vlan-break", "dangling-tag") for i in out["issues"]), "no issue for it")
+    out = analyze(devices, [l for l in links if l["id"] != "L2"])  # without the data link, the same cable is a real break
+    ok(any(i["code"] == "vlan-break" and i["vlan"] == 20 for i in out["issues"]), "with no other cable, it is a break")
+
+
+@test
+def t_vlans_break_advice():
+    """Where a VLAN stops, the advice is the right kind of port: a trunk (tagged) toward a switch whose own end has VLAN
+    filtering off, which says nothing about how the VLAN is carried; untagged only when the other end sends it untagged."""
+    from mcc.vlans import analyze
+    devices, links = _vlan_net()
+    out = analyze(devices, links)
+    brk = next(i for i in out["issues"] if i["code"] == "vlan-break")
+    ok("as tagged" in brk["detail"], "VLAN 20 is tagged on the core's end: add it tagged")
+    devices, links = _vlan_net()
+    devices[1]["snapshot"]["bridges"][0]["vlan-filtering"] = "false"  # the core passes every VLAN
+    brk = next(i for i in analyze(devices, links)["issues"] if i["code"] == "vlan-break")
+    ok("as tagged" in brk["detail"] and "as untagged" not in brk["detail"], "a switch with filtering off doesn't make it 'untagged'")
+    devices, links = _vlan_net(fixed=True)
+    bv = devices[1]["snapshot"]["bridge_vlans"][0]  # VLAN 10: the router sends it tagged, the core takes it untagged on that port
+    bv.update(tagged="bridge,sfpB", untagged="ether1,sfpA")
+    mm = next(i for i in analyze(devices, links)["issues"] if i["code"] == "tag-mismatch")
+    ok("whether it is tagged" in mm["detail"] and "is is" not in mm["detail"], "the tagged/untagged message reads properly")
+
+
+@test
+def t_vlans_expected_issues():
+    """An issue marked expected (an isolation on purpose) stays listed, is flagged, and stops counting against its VLAN."""
+    from mcc.vlans import analyze
+    devices, links = _vlan_net()
+    base = analyze(devices, links)
+    brk = next(i for i in base["issues"] if i["code"] == "vlan-break")
+    eq(({x["id"]: x["status"] for x in base["vlans"]}[20], brk["expected"], brk["vlans"]), ("error", False, [20]), "a break is an error")
+    out = analyze(devices, links, [brk["key"]])
+    after = next(i for i in out["issues"] if i["key"] == brk["key"])
+    eq((after["expected"], len(out["issues"]), {x["id"]: x["status"] for x in out["vlans"]}[20]), (True, len(base["issues"]), "ok"),
+       "still listed, flagged, and VLAN 20 reads ok")
+    eq({x["id"]: x["status"] for x in out["vlans"]}[30], "warn", "other VLANs are unaffected")
+    eq(brk["key"], next(i for i in analyze(*_vlan_net())["issues"] if i["code"] == "vlan-break")["key"], "the key is the same on every refresh")
+
+
+@test
+def t_vlans_expected_api():
+    with Env() as e:
+        net = _vlan_net()
+        e.hub.vlan_analysis = lambda: analyze(*net, e.hub.cfg.get("vlan_expected") or [])
+        from mcc.vlans import analyze
+        key = next(i["key"] for i in e.hub.vlan_analysis()["issues"] if i["code"] == "vlan-break")
+        httpd, _ = make_server(e.hub, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        port, h = httpd.server_address[1], {"X-MCC": "1"}
+        try:
+            st, body, _ = _req(port, "POST", "/api/vlans/expect", {"key": "vlan-break|something that isn't there", "expected": True}, h)
+            eq(st, 400, "a key the analysis doesn't produce is refused")
+            st, body, _ = _req(port, "POST", "/api/vlans/expect", {"key": key, "expected": True}, h)
+            eq((st, body["expected"]), (200, [key]), "marked expected")
+            eq(e.hub.cfg.get("vlan_expected"), [key], "and kept in the settings")
+            ok(next(i for i in e.hub.vlan_analysis()["issues"] if i["key"] == key)["expected"], "the analysis now says so")
+            st, body, _ = _req(port, "POST", "/api/vlans/expect", {"key": key, "expected": False}, h)
+            eq((st, body["expected"]), (200, []), "and cleared again")
+            st, _, _ = _req(port, "POST", "/api/vlans/expect", {"key": key, "expected": True})
+            eq(st, 403, "like every POST, it needs the X-MCC header")
+        finally:
+            httpd.shutdown()
+
+
+@test
 def t_vlans_filtering_off():
     from mcc.vlans import analyze
     devices, links = _vlan_net(fixed=True)
@@ -1048,6 +1129,116 @@ def t_vlans_devices_sharing_a_name():
     eq(devices[0]["name"], "MikroTik", "the caller's list is left alone")
     devices[1].update(name="core")
     ok(analyze(devices, links)["devices"][1]["name"] == "core", "a device with its own name keeps it")
+
+
+def _cabling_net():
+    """The network from the live bug report: a router, a CRS328 and a CRS504. The two switches are cabled twice: a 10G
+    data uplink (CRS328 sfp-sfpplus3 to CRS504 qsfp28-4-1) and a 100M management cable (ether23 to ether1). MNDP is
+    forwarded, so the router also hears the CRS504 as if it were next door, and the CRS504 hears the router."""
+    def dev(key, name, host, macs, ports):
+        return {"key": key, "name": name, "host": host, "macs": set(macs),
+                "ports": {p: {"comment": c, "speed": sp, "running": True, "mtu": 1500} for p, c, sp in ports}}
+    devices = [
+        dev("router", "RB5009", "10.10.10.1", ["48:A9:8A:00:00:01", "48:A9:8A:00:00:02"],
+            [("sfp-sfpplus1", "to CRS328", "10G"), ("ether7", "", "1G")]),
+        dev("sw:sw7", "CRS328", "10.10.10.2", ["DC:2C:6E:00:07:00", "DC:2C:6E:00:07:23", "DC:2C:6E:00:07:31", "DC:2C:6E:00:07:33"],
+            [("sfp-sfpplus1", "Uplink RB5009", "10G"), ("sfp-sfpplus3", "Uplink CRS504", "10G"), ("ether23", "", "100M")]),
+        dev("sw:sw8", "CRS504", "10.10.10.3", ["F4:1E:57:00:08:00", "F4:1E:57:00:08:01", "F4:1E:57:00:08:41"],
+            [("ether1", "", "100M"), ("qsfp28-4-1", "10GB Uplink CRS328", "10G"), ("qsfp28-1-1", "EPYC 1 - Link A", "25G")])]
+    nb = lambda iface, mac, name, **kw: dict({"interface": iface, "mac-address": mac, "interface-name": name,  # noqa: E731
+                                              "platform": "MikroTik", "discovered-by": "mndp,lldp"}, **kw)
+    neighbors = {
+        "router": [nb("sfp-sfpplus1", "DC:2C:6E:00:07:31", "sfp-sfpplus1", identity="MikroTik"),
+                   nb("sfp-sfpplus1", "F4:1E:57:00:08:41", "qsfp28-4-1", identity="MikroTik")],  # forwarded: not adjacent
+        "sw:sw7": [nb("sfp-sfpplus1,br-core", "48:A9:8A:00:00:01", "sfp-sfpplus1", identity="MikroTik"),
+                   nb("sfp-sfpplus3,br-core", "F4:1E:57:00:08:41", "qsfp28-4-1", identity="MikroTik"),
+                   nb("ether23,br-core", "F4:1E:57:00:08:01", "ether1", identity="MikroTik")],
+        "sw:sw8": [nb("qsfp28-4-1,br-core", "DC:2C:6E:00:07:33", "sfp-sfpplus3", identity="MikroTik"),
+                   nb("ether1,br-core", "DC:2C:6E:00:07:23", "ether23", identity="MikroTik"),
+                   nb("qsfp28-4-1,br-core", "48:A9:8A:00:00:01", "sfp-sfpplus1", identity="MikroTik"),  # forwarded
+                   {"interface": "qsfp28-1-1,br-core", "mac-address": "00:50:56:AA:00:01", "identity": "esx-epyc1.lab",
+                    "platform": "VMware ESXi", "system-description": "VMware ESXi 9.0", "interface-name": "vmnic0",
+                    "discovered-by": "lldp", "address": "10.10.20.11"}]}
+    return devices, neighbors
+
+
+@test
+def t_cabling_exact_ports():
+    from mcc.cabling import build
+    devices, neighbors = _cabling_net()
+    out = build(devices, neighbors)
+    cables = sorted((l["a"]["dev"], l["a"]["port"], l["b"]["dev"], l["b"]["port"]) for l in out["links"])
+    eq(cables, [("router", "sfp-sfpplus1", "sw:sw7", "sfp-sfpplus1"),
+                ("sw:sw7", "ether23", "sw:sw8", "ether1"),
+                ("sw:sw7", "sfp-sfpplus3", "sw:sw8", "qsfp28-4-1")],
+       "three cables: the data uplink, the management cable, the router's uplink; no router-to-CRS504 link")
+    data = next(l for l in out["links"] if l["a"]["port"] == "sfp-sfpplus3")
+    eq((data["evidence"], data["speed"], data["a"]["comment"], data["b"]["comment"]),
+       ("both ends agree", "10G", "Uplink CRS504", "10GB Uplink CRS328"), "named from both ends, with the ports' own labels")
+    mgmt = next(l for l in out["links"] if l["a"]["port"] == "ether23")
+    eq(mgmt["speed"], "100M", "the management cable reads 100M")
+    eq([(e["name"], e["ip"], e["attached"]) for e in out["endpoints"]],
+       [("esx-epyc1.lab", "10.10.20.11", [{"dev": "sw:sw8", "port": "qsfp28-1-1", "remote_port": "vmnic0"}])],
+       "an ESXi host is an endpoint on the port it announced itself on")
+    eq(out["notes"], [], "every device gave a neighbor table")
+    seen = {(l["a"]["dev"], l["a"]["port"]) for l in out["links"]} | {(l["b"]["dev"], l["b"]["port"]) for l in out["links"]}
+    ok(("router", "ether7") not in seen, "a port nobody heard from has no link")
+
+
+@test
+def t_cabling_names_an_unnamed_nic_by_its_port_label():
+    """A NIC's own LLDP agent sends no host name and a port text with slashes: the endpoint takes the label set on the
+    switch port, keeps the NIC's text whole, and the text is not cut at the slash."""
+    from mcc.cabling import build
+    devices, neighbors = _cabling_net()
+    devices[2]["ports"]["qsfp28-2-3"] = {"comment": "R740 - Link A", "speed": "25G", "running": True, "mtu": 9000}
+    neighbors["sw:sw8"].append({"interface": "qsfp28-2-3,br-core", "mac-address": "EC:0D:9A:9E:A9:0E", "identity": "",
+                                "platform": "", "interface-name": "ConnectX-4 Lx, 25G/10G/1G SFP", "discovered-by": "lldp"})
+    ep = next(e for e in build(devices, neighbors)["endpoints"] if e["mac"] == "EC:0D:9A:9E:A9:0E")
+    eq((ep["name"], ep["label"], ep["description"]), ("R740 - Link A", "R740 - Link A", "ConnectX-4 Lx, 25G/10G/1G SFP"),
+       "called by the port's label, with the NIC model as its description")
+    eq(ep["attached"][0]["remote_port"], "ConnectX-4 Lx, 25G/10G/1G SFP", "the port text is whole")
+    devices[2]["ports"]["qsfp28-2-3"]["comment"] = ""
+    ep = next(e for e in build(devices, neighbors)["endpoints"] if e["mac"] == "EC:0D:9A:9E:A9:0E")
+    eq(ep["name"], "EC:0D:9A:9E:A9:0E", "with no label either, the MAC is all there is")
+
+
+@test
+def t_cabling_from_one_side_and_silent_devices():
+    from mcc.cabling import build
+    devices, neighbors = _cabling_net()
+    neighbors["sw:sw8"] = []  # the CRS504's table can't be read
+    out = build(devices, neighbors)
+    cables = {(l["a"]["port"], l["b"]["port"]): l["evidence"] for l in out["links"]}
+    eq(cables[("sfp-sfpplus3", "qsfp28-4-1")], "seen from CRS328 only", "one side is enough, and is said to be one side")
+    ok(any("CRS504" in n for n in out["notes"]), "and the page says whose table is missing")
+    ok(not any(l["a"]["dev"] == "router" and l["b"]["dev"] == "sw:sw8" for l in out["links"]),
+       "the forwarded sighting is still not a cable")
+
+
+@test
+def t_cabling_hub_and_api():
+    """The hub feeds the cabling from the live snapshots; the VLAN analysis uses its cables, and /api/cabling serves them."""
+    with Env() as e:
+        e.hub._poll_vlanconf(e.hub.ros, time.time())
+        c = e.hub.cabling_view()
+        eq([d["key"] for d in c["devices"]], ["router"], "the router (the demo's switches are SwOS and aren't read yet)")
+        ok(any(p["name"] == "sfp-sfpplus1" and p["speed"] == "10G" for p in c["devices"][0]["ports"]), "its ports, with link speed")
+        ok({x["name"] for x in c["endpoints"]} >= {"core-switch", "U6-Lite-Hall"}, "what announced itself to the router is an endpoint")
+        pts = {(p["dev"], p["port"]): p for p in c["ports"]}
+        eq((pts[("router", "ether2")]["endpoint"], sorted(d["name"] for d in pts[("router", "ether2")]["devices"])),
+           ("ep:U6-Lite-Hall", ["laptop", "phone"]), "the Wi-Fi clients behind the access point, named and counted")
+        ok(any(d["name"] == "printer" and d["vendor"] for d in pts[("router", "ether5")]["devices"]), "a printer on a port: its name and who made it")
+        eq((pts[("router", "ether1")]["count"], pts[("router", "ether1")]["endpoint"]), (0, None), "a port with link and nothing heard is listed, empty")
+        ok(all(x["vendor"] for x in c["endpoints"] if x["name"] == "U6-Lite-Hall"), "and an endpoint says who made it")
+        eq(e.hub.vlan_analysis()["links_from"], "mac-table", "no cables between managed devices: the analysis falls back to the topology")
+        httpd, _ = make_server(e.hub, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            st, body, _ = _req(httpd.server_address[1], "GET", "/api/cabling")
+            ok(st == 200 and body["devices"][0]["key"] == "router" and "links" in body, "GET /api/cabling")
+        finally:
+            httpd.shutdown()
 
 
 @test
@@ -1859,6 +2050,20 @@ def t_topology_build():
     ok(by3["dev:AA:00:00:00:00:10"]["parent"] == "sw:sw1" and by3["dev:AA:00:00:00:00:10"]["inferred"],
        "no MAC table: devices on the switch's router port hang off it, as a guess")
     ok(any("no MAC table" in n for n in t3["notes"]), "and the page says why")
+    seg = {"10.0.0.10": "vlan10-lan", "10.0.0.30": "vlan10-lan", "10.0.0.50": "vlan20-iot"}.get
+    t4 = build({"identity": "gw"}, ifaces, devices, neighbors, [core, office], None, (), seg)
+    by4 = {n["id"]: n for n in t4["nodes"]}
+    eq((by4["dev:AA:00:00:00:00:10"]["vlan"], by4["dev:AA:00:00:00:00:50"]["vlan"], by4["dev:AA:00:00:00:00:20"]["vlan"]),
+       ("vlan10-lan", "vlan20-iot", ""), "a device's VLAN is the router interface owning its address; none if unknown")
+    eq(t4["vlans"], [{"name": "vlan10-lan", "devices": 2}, {"name": "vlan20-iot", "devices": 1}], "the VLANs in use, with counts")
+    eq(by["dev:AA:00:00:00:00:10"]["vlan"], "", "no VLAN lookup given: nothing claimed")
+    # A switch has a MAC per port. Its 100M management port is cabled to the core's Port24, which learns that one MAC
+    # there, while the 10G uplink on sfp5 has devices behind it: the uplink wins, whatever order the MACs are tried in.
+    core4 = dict(core, topo={"table": True, "hosts": core["topo"]["hosts"] + [("AA:00:00:00:00:62", "Port24")]})
+    office4 = dict(office, uplink={}, sys={"mac": "AA:00:00:00:00:61", "macs": ["AA:00:00:00:00:61", "AA:00:00:00:00:62"]})
+    t5 = build({"identity": "gw"}, ifaces, devices, neighbors, [core4, office4])
+    n5 = {n["id"]: n for n in t5["nodes"]}["sw:sw2"]
+    eq((n5["parent"], n5["port"]), ("sw:sw1", "sfp5"), "the office switch hangs off the uplink, not its management cable")
 
 
 @test

@@ -19,6 +19,9 @@ DEFAULTS: Dict[str, Any] = {
     # port: the parent's port, local_port: this switch's port}; blank = work it out.
     "switches": [],
     "ui": {"bind": "127.0.0.1", "port": 8840},
+    # VLAN issues the owner marked as intended (an isolation set up on purpose): the issues' "key"s. They stay listed
+    # on the VLANs page but no longer count against their VLANs.
+    "vlan_expected": [],
     "collectors": {
         "bind": "0.0.0.0",
         "flow_port": 2055,

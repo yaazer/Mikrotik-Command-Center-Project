@@ -302,6 +302,8 @@ def make_server(hub: Any, bind: str = "127.0.0.1", port: int = 8840, token: Opti
             return hub.topology_view()
         if path == "/api/vlanconf":
             return hub.vlan_view()
+        if path == "/api/cabling":
+            return hub.cabling_view()
         if path == "/api/vlans":
             return hub.vlan_analysis()
         if path == "/api/ignore":
@@ -497,6 +499,11 @@ def make_server(hub: Any, bind: str = "127.0.0.1", port: int = 8840, token: Opti
                 return hub.set_identity(mac, str(b.get("kind") or ""), str(b.get("label") or ""),
                                         str(b.get("brand") or ""), str(b.get("os") or ""), str(b.get("model") or ""),
                                         reset=b.get("reset") is True)
+            except ValueError as e:
+                raise ApiError(400, str(e))
+        if path == "/api/vlans/expect":
+            try:
+                return {"expected": hub.set_vlan_expected(str(b.get("key") or ""), b.get("expected") is not False)}
             except ValueError as e:
                 raise ApiError(400, str(e))
         if path == "/api/pins":
