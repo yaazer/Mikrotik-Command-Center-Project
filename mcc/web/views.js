@@ -866,63 +866,89 @@ VIEWS.topology = {
   },
   /* ---- Cabling: which port is plugged into which, from the devices' own neighbor tables (mcc/cabling.py) ---- */
   cabLegend() {
-    return `<span><i class="cb-lg"></i>10G and up</span><span><i class="cb-lg slow"></i>100M (often a management cable)</span><span><i class="cb-lg down"></i>link down</span><span class="faint">click a cable for what it carries</span>`;
+    const dots = this.cab ? this.cab.devices.map((d, i) => `<span><i class="cb-dot" style="--ch:${this.cabHue(i)}"></i>${esc(d.name)}</span>`).join("") : "";
+    return `${dots}<span><i class="cb-lg slow"></i>100M (often a management cable)</span><span><i class="cb-lg down"></i>link down</span><span class="faint">click a cable for what it carries</span>`;
   },
+  // one hue per router or switch, from a short list that stays clear of red (a link that is down) and amber (a warning)
+  cabHue(i) { return [215, 150, 295, 185, 255, 330, 120, 235, 275][i % 9]; },
+  /* A tree from the router. Each device's own cards (hosts, access points, ports with devices behind them) sit in a block
+     directly under it, joined by a bus in the device's colour, so no cable ever runs behind another device's card.
+     Switches it feeds hang beside that block, joined by a curve in the same colour. */
   cabLayout() {
-    const c = this.cab, root = (c.devices.find((d) => d.key === "router") || c.devices[0] || {}).key;
-    const depth = new Map(root ? [[root, 0]] : []), order = [root];
+    const c = this.cab, ports = c.ports || [];
+    const root = (c.devices.find((d) => d.key === "router") || c.devices[0] || {}).key;
+    const dev = new Map(c.devices.map((d, i) => [d.key, { key: d.key, d, hue: this.cabHue(i), kids: [], leaves: [], parent: null, depth: 0 }]));
+    const seen = new Set(root ? [root] : []), order = root ? [root] : [];
     for (let i = 0; i < order.length; i++) for (const l of c.links) for (const [s, o] of [["a", "b"], ["b", "a"]]) {
-      if (l[s].dev === order[i] && !depth.has(l[o].dev)) { depth.set(l[o].dev, depth.get(order[i]) + 1); order.push(l[o].dev); }
+      if (l[s].dev === order[i] && dev.has(l[o].dev) && !seen.has(l[o].dev)) {
+        const k = dev.get(l[o].dev);
+        seen.add(k.key); order.push(k.key); k.parent = order[i]; k.depth = dev.get(order[i]).depth + 1; dev.get(order[i]).kids.push(k.key);
+      }
     }
-    c.devices.forEach((d) => { if (!depth.has(d.key)) depth.set(d.key, 0); });
-    const nodes = c.devices.map((d) => ({ key: d.key, ep: false, depth: depth.get(d.key), top: [], bottom: [], d }));
-    const ports = c.ports || [];
+    const tops = c.devices.map((d) => d.key).filter((k) => k === root || !seen.has(k));  // a device nothing links to gets its own tree
+    // cards: an end device sits under the first switch it was heard on; a live port with no cable MCC knows gets a card of its own
     c.endpoints.forEach((e) => {
-      const at = e.attached.filter((a) => depth.has(a.dev));
+      const at = e.attached.filter((a) => dev.has(a.dev));
+      if (!at.length) return;
+      const host = at[0].dev, here = at.filter((a) => a.dev === host);
       const behind = ports.filter((p) => p.endpoint === e.key).reduce((a, p) => a + p.count, 0);
-      if (at.length) nodes.push({ key: e.key, ep: true, depth: Math.max(...at.map((a) => depth.get(a.dev))) + 1, top: [], bottom: [], d: e, at, behind });
+      dev.get(host).leaves.push({ key: e.key, ep: true, d: e, behind, ports: here.map((a) => a.port).filter(Boolean),
+        also: at.filter((a) => a.dev !== host).map((a) => `${(dev.get(a.dev).d || {}).name} ${a.port || ""}`) });
     });
-    ports.filter((p) => !p.endpoint && depth.has(p.dev)).forEach((p) => {  // a live port with no cable MCC knows: what the switch learnt on it, or nothing
-      nodes.push({ key: `pt:${p.dev}:${p.port}`, ep: true, port: true, quiet: !p.count, depth: depth.get(p.dev) + 1, top: [], bottom: [],
-        d: { name: p.comment || p.port, port: p }, at: [{ dev: p.dev, port: p.port, remote_port: null }] });
+    ports.filter((p) => !p.endpoint && dev.has(p.dev)).forEach((p) => {
+      dev.get(p.dev).leaves.push({ key: `pt:${p.dev}:${p.port}`, ep: true, port: true, quiet: !p.count, d: { name: p.comment || p.port, port: p }, ports: [p.port], also: [] });
     });
-    const by = new Map(nodes.map((n) => [n.key, n])), cables = [];
+    dev.forEach((n) => n.leaves.sort((a, b) => (a.port ? 1 : 0) - (b.port ? 1 : 0) || a.d.name.localeCompare(b.d.name, undefined, { numeric: true })));
+
+    // the cables between devices: the nearer-the-router end is the upper one
+    const cables = [];
     for (const l of c.links) {
-      const a = by.get(l.a.dev), b = by.get(l.b.dev);
+      const a = dev.get(l.a.dev), b = dev.get(l.b.dev);
       if (!a || !b) continue;
       const [p, ch] = a.depth <= b.depth ? [l.a, l.b] : [l.b, l.a];
       cables.push({ id: l.id, link: l, up: p, down: ch });
-      by.get(p.dev).bottom.push({ cable: l.id, port: p.port });
-      by.get(ch.dev).top.push({ cable: l.id, port: ch.port });
     }
-    for (const n of nodes) if (n.ep) for (const a of n.at) {
-      const id = `${n.key}@${a.dev}:${a.port || ""}`;
-      cables.push({ id, ep: n.key, up: { dev: a.dev, port: a.port }, down: { dev: n.key, port: a.remote_port }, link: null });
-      by.get(a.dev).bottom.push({ cable: id, port: a.port });
-      n.top.push({ cable: id, port: a.remote_port });
+    const nat = (x, y) => String(x || "").localeCompare(String(y || ""), undefined, { numeric: true });
+    const H = 58, CW = 176, CH = 48, GX = 16, GROW = 36, GKID = 130, GBLOCK = 46, GBEFORE = 40, PIN = 86, MAXCOL = 4;
+    for (const n of dev.values()) {
+      const nb = cables.filter((cb) => cb.up.dev === n.key).length + (n.leaves.length ? 1 : 0), nt = cables.filter((cb) => cb.down.dev === n.key).length;
+      n.w = Math.max(200, PIN * (Math.max(nb, nt) + 1));
+      n.cols = Math.min(MAXCOL, n.leaves.length);
+      n.rows = Math.ceil(n.leaves.length / Math.max(1, n.cols));
+      n.blockW = n.leaves.length ? n.cols * CW + (n.cols - 1) * GX : 0;
     }
-    const H = 58, GY = 130, PIN = 86, GX = 34, rows = new Map();
-    nodes.forEach((n) => {
-      n.w = n.port ? 200 : n.ep ? 168 : Math.max(200, PIN * (Math.max(n.top.length, n.bottom.length) + 1));  // room for every port label
-      if (!rows.has(n.depth)) rows.set(n.depth, []);
-      rows.get(n.depth).push(n);
-    });
-    // a level with many cards wraps into rows of at most MAXROW, so a busy switch doesn't shrink the whole drawing
-    const MAXROW = 6, width = (r) => r.reduce((a, n) => a + n.w, 0) + GX * (r.length - 1), lines = [];
-    [...rows.keys()].sort((a, b) => a - b).forEach((lvl) => {
-      const r = rows.get(lvl).sort((a, b) => (a.ep - b.ep) || (a.port - b.port) || a.d.name.localeCompare(b.d.name, undefined, { numeric: true }));
-      for (let i = 0; i < r.length; i += MAXROW) lines.push(r.slice(i, i + MAXROW));
-    });
-    const total = Math.max(...lines.map(width));
-    lines.forEach((r, i) => {
-      let x = (total - width(r)) / 2;
-      r.forEach((n) => { n.x = x; n.y = i * (H + GY); x += n.w + GX; });
-    });
-    const nat = (a, b) => String(a.port || "").localeCompare(String(b.port || ""), undefined, { numeric: true });
-    for (const n of nodes) for (const side of ["top", "bottom"]) {
-      n[side].sort(nat).forEach((pin, i) => { pin.x = n.x + ((i + 1) * n.w) / (n[side].length + 1); pin.y = side === "top" ? n.y : n.y + H; });
+    const subW = (k) => {
+      const n = dev.get(k), kids = n.kids.map(subW);
+      n.kidsW = kids.reduce((a, w) => a + w, 0) + GBEFORE * Math.max(0, kids.length - 1);
+      n.subW = Math.max(n.w, n.blockW + (n.blockW && n.kidsW ? GBEFORE : 0) + n.kidsW);
+      return n.subW;
+    };
+    let maxX = 0, maxY = 0, x0 = 0;
+    const place = (k, left, y) => {
+      const n = dev.get(k);
+      n.x = left + (n.subW - n.w) / 2; n.y = y;
+      let kx = left + n.blockW + (n.blockW ? GBEFORE : 0);
+      n.blockX = left; n.blockY = y + H + GBLOCK;
+      n.leaves.forEach((lf, i) => { lf.x = n.blockX + (i % n.cols) * (CW + GX); lf.y = n.blockY + Math.floor(i / n.cols) * (CH + GROW); lf.w = CW; lf.h = CH; lf.row = Math.floor(i / n.cols); });
+      maxX = Math.max(maxX, left + n.subW);
+      maxY = Math.max(maxY, y + H, n.leaves.length ? n.blockY + n.rows * (CH + GROW) - GROW : 0);
+      n.kids.forEach((kk) => { place(kk, kx, y + H + GKID); kx += dev.get(kk).subW + GBEFORE; });
+    };
+    tops.forEach((k) => { subW(k); place(k, x0, 0); x0 += dev.get(k).subW + GBEFORE * 2; });
+
+    // pins: the cables toward the switches below go in the order those switches stand, so none cross; slot 0 (the left) is the cards' trunk
+    const down = new Map(), up = new Map();
+    for (const n of dev.values()) {
+      const mine = cables.filter((cb) => cb.up.dev === n.key).sort((a, b) => (dev.get(a.down.dev).x - dev.get(b.down.dev).x) || nat(a.up.port, b.up.port));
+      const slots = mine.length + (n.leaves.length ? 1 : 0), off = n.leaves.length ? 1 : 0;
+      mine.forEach((cb, i) => down.set(cb.id, { x: n.x + ((i + off + 1) * n.w) / (slots + 1), y: n.y + H }));
+      n.trunk = n.leaves.length ? { x: n.x + n.w / (slots + 1), y: n.y + H } : null;
     }
-    return { nodes, by, cables, H, w: total, h: lines.length * (H + GY) - GY };
+    for (const n of dev.values()) {
+      const mine = cables.filter((cb) => cb.down.dev === n.key).sort((a, b) => (down.get(a.id).x - down.get(b.id).x) || nat(a.down.port, b.down.port));
+      mine.forEach((cb, i) => up.set(cb.id, { x: n.x + ((i + 1) * n.w) / (mine.length + 1), y: n.y }));
+    }
+    return { dev, cables, down, up, H, CW, CH, GROW, w: maxX, h: maxY };
   },
   cabVlans(link) {  // what the VLAN analysis says this cable carries, matched by its ends (not by id)
     const vl = this.vl;
@@ -936,30 +962,44 @@ VIEWS.topology = {
     const nd = c.devices.length, ne = c.endpoints.length, np = (c.ports || []).filter((p) => !p.endpoint && !p.count).length;
     $("#topo-src").textContent = `${c.links.length} cable${c.links.length === 1 ? "" : "s"} · ${nd} device${nd === 1 ? "" : "s"} · ${ne} announcing${np ? ` · ${np} quiet port${np === 1 ? "" : "s"}` : ""}`;
     if (!c.devices.length) { svg.innerHTML = ""; this.key = ""; } else {
-      const L = this.cabLayout(), parts = [];
-      for (const cb of L.cables) {
-        const a = L.by.get(cb.up.dev), b = L.by.get(cb.down.dev);
-        const pa = a.bottom.find((p) => p.cable === cb.id), pb = b.top.find((p) => p.cable === cb.id);
+      const L = this.cabLayout(), parts = [], trunc = (t, w) => (String(t).length > w ? String(t).slice(0, w - 1) + "…" : String(t));
+      for (const cb of L.cables) {  // cables between devices: a curve in the colour of the device above
+        const pa = L.down.get(cb.id), pb = L.up.get(cb.id);
         if (!pa || !pb) continue;
-        const my = (pa.y + pb.y) / 2, l = cb.link;
-        const slow = l && /^(10|100)M$/.test(l.speed || ""), down = l && (l.a.running === false || l.b.running === false);
-        const speed = l ? l.speed : "";
-        const tip = l ? `${l.a.name} ${l.a.port || "?"}${l.a.comment ? " (" + l.a.comment + ")" : ""} ↔ ${l.b.name} ${l.b.port || "?"}${l.b.comment ? " (" + l.b.comment + ")" : ""} · ${speed || "speed unknown"} · ${l.evidence}`
-          : `${a.d.name} ${cb.up.port || "?"} ↔ ${b.d.name}${cb.down.port ? " " + cb.down.port : ""}`;
-        parts.push(`<g class="cb ${slow ? "slow" : ""} ${down ? "down" : ""} ${this.cabSel === cb.id ? "sel" : ""}" data-cable="${esc(cb.id)}">
-          <path class="cb-hit" d="M${pa.x},${pa.y} C${pa.x},${my} ${pb.x},${my} ${pb.x},${pb.y}"/><path class="cb-line" d="M${pa.x},${pa.y} C${pa.x},${my} ${pb.x},${my} ${pb.x},${pb.y}"/>
+        const l = cb.link, my = (pa.y + pb.y) / 2, d = `M${pa.x},${pa.y} C${pa.x},${my} ${pb.x},${my} ${pb.x},${pb.y}`;
+        const slow = /^(10|100)M$/.test(l.speed || ""), down = l.a.running === false || l.b.running === false;
+        const tip = `${l.a.name} ${l.a.port || "?"}${l.a.comment ? " (" + l.a.comment + ")" : ""} ↔ ${l.b.name} ${l.b.port || "?"}${l.b.comment ? " (" + l.b.comment + ")" : ""} · ${l.speed || "speed unknown"} · ${l.evidence}`;
+        parts.push(`<g class="cb ${slow ? "slow" : ""} ${down ? "down" : ""} ${this.cabSel === cb.id ? "sel" : ""}" style="--ch:${L.dev.get(cb.up.dev).hue}" data-cable="${esc(cb.id)}">
+          <path class="cb-hit" d="${d}"/><path class="cb-line" d="${d}"/>
           <text class="cb-port" x="${pa.x + 5}" y="${pa.y + 14}">${esc(cb.up.port || "?")}</text><text class="cb-port" x="${pb.x + 5}" y="${pb.y - 7}">${esc(cb.down.port || "")}</text>
-          ${speed ? `<g transform="translate(${(pa.x + pb.x) / 2},${my})"><rect x="-${6 + speed.length * 3.6}" y="-9" width="${12 + speed.length * 7.2}" height="18" rx="9"/><text y="4" text-anchor="middle">${esc(speed)}</text></g>` : ""}
+          ${l.speed ? `<g transform="translate(${(pa.x + pb.x) / 2},${my})"><rect x="-${6 + l.speed.length * 3.6}" y="-9" width="${12 + l.speed.length * 7.2}" height="18" rx="9"/><text y="4" text-anchor="middle">${esc(l.speed)}</text></g>` : ""}
           <title>${esc(tip)}</title></g>`);
       }
-      for (const n of L.nodes) {
-        const d = n.d, pt = d.port;
-        const sub = n.port ? [pt.port, pt.speed, pt.count ? `${pt.count} device${pt.count === 1 ? "" : "s"}` : "nothing heard"].filter(Boolean).join(" · ")
-          : n.ep ? [d.ip || d.description || d.vendor || d.platform, n.behind ? `${n.behind} behind` : ""].filter(Boolean).join(" · ") : [d.board, d.host].filter(Boolean).join(" · ");
-        parts.push(`<g class="cb-node ${n.port ? "port" : n.ep ? "ep" : "t-" + esc(d.role)} ${n.quiet ? "quiet" : ""} ${this.cabSel === n.key ? "sel" : ""}" data-dev="${esc(n.key)}" data-ip="${esc(n.ep && !n.port ? d.ip || "" : "")}" transform="translate(${n.x},${n.y})">
-          <rect width="${n.w}" height="${L.H}" rx="10"/><text class="vn-name" x="12" y="24">${esc(d.name.length > Math.floor(n.w / 8.2) ? d.name.slice(0, Math.floor(n.w / 8.2) - 1) + "…" : d.name)}</text>
-          <text class="vn-sub" x="12" y="43">${esc(String(sub || "").slice(0, Math.floor(n.w / 6.6)))}</text>
-          <title>${esc([d.name, d.board || d.platform, d.host || d.ip, d.mac, d.vendor, d.description].filter(Boolean).join("\n"))}</title></g>`);
+      for (const n of L.dev.values()) {  // a device's own cards: a trunk down the left of its block, a bus above each row, a tick to each card
+        if (!n.leaves.length) continue;
+        const tx = n.blockX - 10, rowY = (r) => n.blockY + r * (L.CH + L.GROW) - 16, lastBus = rowY(n.rows - 1);
+        let d = `M${n.trunk.x},${n.trunk.y} V${n.trunk.y + 14} H${tx} V${lastBus}`, labels = "";
+        for (let r = 0; r < n.rows; r++) {
+          const row = n.leaves.filter((lf) => lf.row === r), cx = (lf) => lf.x + lf.w / 2;
+          d += ` M${tx},${rowY(r)} H${cx(row[row.length - 1])}` + row.map((lf) => ` M${cx(lf)},${rowY(r)} V${lf.y}`).join("");
+          labels += row.map((lf) => lf.ports.length ? `<text class="cb-port" x="${cx(lf) + 5}" y="${lf.y - 5}">${esc(trunc(lf.ports.join(", "), 22))}</text>` : "").join("");
+        }
+        parts.push(`<g class="cb-bus" style="--ch:${n.hue}"><path d="${d}"/>${labels}</g>`);
+      }
+      for (const n of L.dev.values()) {
+        const d = n.d;
+        parts.push(`<g class="cb-node t-${esc(d.role)} ${this.cabSel === n.key ? "sel" : ""}" style="--ch:${n.hue}" data-dev="${esc(n.key)}" transform="translate(${n.x},${n.y})">
+          <rect width="${n.w}" height="${L.H}" rx="10"/><text class="vn-name" x="12" y="24">${esc(trunc(d.name, Math.floor(n.w / 8.2)))}</text>
+          <text class="vn-sub" x="12" y="43">${esc(trunc([d.board, d.host].filter(Boolean).join(" · "), Math.floor(n.w / 6.6)))}</text>
+          <title>${esc([d.name, d.board, d.host].filter(Boolean).join("\n"))}</title></g>`);
+        for (const lf of n.leaves) {
+          const e = lf.d, pt = e.port;
+          const sub = lf.port ? [pt.speed, pt.count ? `${pt.count} device${pt.count === 1 ? "" : "s"}` : "nothing heard"].filter(Boolean).join(" · ")
+            : [e.ip || e.description || e.vendor || e.platform, lf.behind ? `${lf.behind} behind` : "", lf.also.length ? "also " + lf.also.join(", ") : ""].filter(Boolean).join(" · ");
+          parts.push(`<g class="cb-node ${lf.port ? "port" : "ep"} ${lf.quiet ? "quiet" : ""} ${this.cabSel === lf.key ? "sel" : ""}" data-dev="${esc(lf.key)}" data-ip="${esc(lf.port ? "" : e.ip || "")}" transform="translate(${lf.x},${lf.y})">
+            <rect width="${lf.w}" height="${lf.h}" rx="9"/><text class="vn-name" x="10" y="20">${esc(trunc(e.name, 21))}</text><text class="vn-sub" x="10" y="37">${esc(trunc(sub, 27))}</text>
+            <title>${esc([e.name, e.board || e.platform, e.ip, e.mac, e.vendor, e.description].filter(Boolean).join("\n"))}</title></g>`);
+        }
       }
       const key = parts.join("");
       if (key !== this.key) {

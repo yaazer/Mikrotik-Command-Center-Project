@@ -980,8 +980,11 @@ def sc_cabling(d: Demo, c: Check) -> None:
         try:
             d.hub.cabling_view = lambda: out
             b.eval("VIEWS.topology.key = ''; VIEWS.topology.vb = null; VIEWS.topology.load()")
-            c(b.until("document.querySelectorAll('#topo-svg .cb').length === 4 && document.querySelectorAll('#topo-svg .cb-node').length === 4", 10),
-              "four cables (the router's uplink, the 10G data link, the management cable, the ESXi host's) and four boxes (three devices, one host)")
+            c(b.until("document.querySelectorAll('#topo-svg .cb').length === 3 && document.querySelectorAll('#topo-svg .cb-node').length === 4", 10),
+              "three cables between devices (the router's uplink, the 10G data link, the management cable) and four boxes (three devices, one host)")
+            c(b.eval("document.querySelectorAll('#topo-svg .cb-bus').length === 1"), "the ESXi host hangs from its switch's bus")
+            c(b.eval("new Set([...document.querySelectorAll('#topo-svg .cb-node.t-router, #topo-svg .cb-node.t-switch')].map(g => g.style.getPropertyValue('--ch'))).size === 3"),
+              "each router and switch has its own colour")
             c(b.eval("!!document.querySelector('#topo-svg .cb.slow')"), "the 100M cable is drawn apart from the 10G one")
             c(b.eval("[...document.querySelectorAll('#topo-svg .cb-port')].some(t => t.textContent === 'qsfp28-4-1') && [...document.querySelectorAll('#topo-svg .cb-port')].some(t => t.textContent === 'sfp-sfpplus3')"),
               "the data uplink names its real ports at both ends")
