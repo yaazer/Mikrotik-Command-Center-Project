@@ -908,48 +908,78 @@ def sc_topology(d: Demo, c: Check) -> None:
         c(not b.errors, "no console errors: {}".format(b.errors[:3]))
 
 
+def _trace_fixture(expected=()):
+    """The faulty three-device network of the unit tests, as the two API views it feeds: the cabling and the VLAN analysis."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    from run_tests import _vlan_net
+    from mcc.vlans import analyze
+    devices, links = _vlan_net(with_swos=True)
+    out = analyze(devices, links, expected)
+    name = {x["key"]: x["name"] for x in out["devices"]}
+    ports = {x["key"]: [{"name": i["name"], "comment": "", "speed": "10G", "running": True, "mtu": 1500}
+                        for i in ((x.get("snapshot") or {}).get("interfaces") or [])] for x in devices}
+    def end(e):
+        return {"dev": e["dev"], "port": e["port"], "name": name[e["dev"]], "comment": "", "speed": "10G", "running": True, "mtu": 1500}
+    cab = {"devices": [{"key": x["key"], "name": name[x["key"]], "role": x["role"], "board": "", "host": "", "kind": "routeros" if x.get("snapshot") else "swos",
+                        "ports": ports[x["key"]]} for x in devices],
+           "links": [{"id": l["id"], "a": end(l["a"]), "b": end(l["b"]), "speed": "10G", "evidence": "both ends agree"} for l in links],
+           "endpoints": [], "ports": [], "notes": []}
+    return cab, out
+
+
 def sc_vlans(d: Demo, c: Check) -> None:
-    """VLANs: the demo router's own VLANs; then a network with the four classic faults, so the break, the issues and the
-    unread-device end of a path are seen as a person would see them."""
-    with Browser(1600, 1000) as b:
+    """VLANs live in Topology > Cabling: pick one and the cabling map shows where it goes. The demo's own VLANs, then the
+    faulty three-device network of the unit tests (a break, an MTU mismatch, a tag toward a switch that doesn't use it, a
+    dead gateway, and a SwOS switch MCC can't read)."""
+    with Browser(1700, 1150) as b:
         b.nav(d.url + "#/vlans")
-        c(b.until("document.querySelectorAll('#vl-list [data-vid]').length === 2", 15), "the router's VLANs are listed (the LAN on the bridge, and the IoT VLAN)")
-        c(b.until("document.querySelectorAll('#vl-svg .vl-node').length === 3", 12), "its map shows the router and the two SwOS switches (which have no VLAN tables to read)")
-        c(click(b, "#vl-list [data-vid=\"20\"]") and b.until("document.querySelector('#vl-detail').innerText.includes('vlan20-iot')", 5), "VLAN 20's details name its gateway interface")
+        c(b.until("location.hash.startsWith('#/topology') && document.querySelector('#topo-title').textContent.startsWith('Cabling')", 15),
+          "#/vlans lands on Topology > Cabling")
+        c(b.until("document.querySelector('#topo-tabs button[data-t=vlans]').classList.contains('on')", 5), "on its VLANs tab")
+        c(b.until("document.querySelectorAll('#vl-rows [data-vid]').length === 2", 15), "the router's VLANs are listed (the LAN on the bridge, and the IoT VLAN)")
+        c(not b.eval("!!document.querySelector('#tabs a[data-page=vlans]')"), "there is no separate VLANs tab: one place for it")
         shot(b, "vlans-demo")
-        sys.path.insert(0, str(ROOT / "tests"))
-        from run_tests import _vlan_net  # the same network the unit tests analyse
-        from mcc.vlans import analyze
-        real = d.hub.vlan_analysis
+        cab, _ = _trace_fixture()
+        real_c, real_v = d.hub.cabling_view, d.hub.vlan_analysis
         try:
-            d.hub.vlan_analysis = lambda: analyze(*_vlan_net(with_swos=True), d.hub.cfg.get("vlan_expected") or [])
-            b.eval("VIEWS.vlans.sel = null; VIEWS.vlans.load()")
-            c(b.until("document.querySelectorAll('#vl-list [data-vid]').length === 3 && VIEWS.vlans.sel === 20", 10),
-              "the worst VLAN (20, with a break) is selected first")
-            c(b.until("document.querySelectorAll('#vl-svg .vl-node').length === 4 && !!document.querySelector('#vl-svg .vl-link.ls-broken')", 5),
-              "four devices, and the link where VLAN 20 stops is drawn as broken")
-            c(b.eval("document.querySelectorAll('#vl-issues [data-iid]').length === 4 && !!document.querySelector('#vl-issues .vl-issue.sv-error')"),
-              "four issues, the error first")
+            d.hub.cabling_view = lambda: _trace_fixture(d.hub.cfg.get("vlan_expected") or [])[0]
+            d.hub.vlan_analysis = lambda: _trace_fixture(d.hub.cfg.get("vlan_expected") or [])[1]
+            b.eval("VIEWS.topology.key = ''; VIEWS.topology.built = ''; VIEWS.topology.vb = null; VIEWS.topology.load()")
+            c(b.until("document.querySelectorAll('#vl-rows [data-vid]').length === 3", 10), "three VLANs listed")
+            c(b.until("document.querySelectorAll('#vl-rows .vl-dot.st-error').length === 1", 5), "one of them (20, with a break) is red")
+            c(b.eval("(() => { const i = document.querySelector('#vl-filter'); i.value = 'guest'; i.dispatchEvent(new Event('input')); return document.querySelectorAll('#vl-rows [data-vid]').length === 1; })()"), "the filter narrows the list")
+            b.eval("(() => { const i = document.querySelector('#vl-filter'); i.value = ''; i.dispatchEvent(new Event('input')); })()")
+            c(b.until("!!document.querySelector('#topo-svg .cb-count')", 5), "devices with problems carry a red count")
+            c(click(b, "#vl-rows [data-vid=\"20\"]"), "trace VLAN 20")
+            c(b.until("document.querySelector('#topo-title').textContent.startsWith('Cabling · VLAN 20')", 5), "the map is titled with it")
+            c(b.until("!!document.querySelector('#topo-svg .cb.tr-broken')", 5), "the cable where VLAN 20 stops is drawn broken")
+            c(b.until("!!document.querySelector('#topo-svg .cb-node.tr-gateway .vn-name') && !!document.querySelector('#topo-svg .cb-gw')", 5), "the gateway has its badge")
+            c(b.until("!!document.querySelector('#topo-svg .cb-cut')", 5), "the switch cut off from the gateway is marked CUT OFF")
+            c(b.until("document.querySelectorAll('#topo-detail tr[data-dev]').length === 4", 5), "'where it goes' lists every device")
             shot(b, "vlans-broken")
-            c(click(b, "#vl-list [data-vid=\"10\"]"), "pick VLAN 10")
-            c(b.until("!!document.querySelector('#vl-svg .vl-link.ls-edge') && !document.querySelector('#vl-svg .vl-link.ls-broken')", 5),
-              "VLAN 10 reaches the SwOS switch as an unknown end, and nothing is broken")
-            c(click(b, "#vl-issues [data-iid]"), "click an issue")
-            c(b.until("document.querySelector('#vl-dt').textContent === 'Issue'", 5), "it opens the issue's detail")
-            shot(b, "vlans-issue")
+            c(click(b, "#topo-tabs [data-t=issues]"), "open the Issues tab")
+            c(b.until("document.querySelectorAll('#topo-detail [data-iid]').length === 4 && !!document.querySelector('#topo-detail .vl-issue.sv-error')", 5), "four issues, the error first")
             # an isolation set up on purpose: mark the break as expected, and it stops counting
-            b.eval("VIEWS.vlans.sel = 20; VIEWS.vlans.issue = [...document.querySelectorAll('#vl-issues [data-iid]')].map(x => x.dataset.iid)"
-                   ".find(id => VIEWS.vlans.data.issues.find(i => i.id === id && i.code === 'vlan-break')); VIEWS.vlans.draw()")
+            b.eval("(() => { const i = VIEWS.topology.vl.issues.find(x => x.code === 'vlan-break'); VIEWS.topology.issue = i.id; VIEWS.topology.tab = 'details'; VIEWS.topology.key = ''; VIEWS.topology.draw(); })()")
             c(b.until("!!document.querySelector('#vl-expect') && document.querySelector('#vl-expect').textContent === 'Mark as expected'", 5), "the issue offers to be marked expected")
             c(click(b, "#vl-expect"), "mark it expected")
-            c(b.until("document.querySelectorAll('#vl-issues .vl-issue.expected').length === 1 && !!document.querySelector('#vl-issue-count').textContent.match(/1 expected/)", 8),
-              "it stays listed, dimmed, and the count says 1 expected")
-            c(b.eval("document.querySelector('#vl-list [data-vid=\"20\"] .vl-dot').classList.contains('st-ok')"), "VLAN 20's dot is green again")
+            c(b.until("(VIEWS.topology.vl.issues.find(x => x.code === 'vlan-break') || {}).expected === true", 8), "it is expected now")
+            c(b.eval("document.querySelector('#topo-tabs [data-t=issues]').click() || true") and b.until("document.querySelectorAll('#topo-detail .vl-issue.expected').length === 1", 5), "it stays listed, dimmed")
+            c(b.eval("VIEWS.topology.vl.vlans.find(v => v.id === 20).status === 'ok'"), "and VLAN 20 reads ok again")
             shot(b, "vlans-expected")
-            c(click(b, "#vl-expect"), "and it can be undone")
-            c(b.until("document.querySelectorAll('#vl-issues .vl-issue.expected').length === 0", 8), "back to counting as an error")
+            b.eval("(() => { const i = VIEWS.topology.vl.issues.find(x => x.code === 'vlan-break'); VIEWS.topology.issue = i.id; VIEWS.topology.tab = 'details'; VIEWS.topology.key = ''; VIEWS.topology.draw(); })()")
+            c(b.until("!!document.querySelector('#vl-expect')", 5) and click(b, "#vl-expect"), "and it can be undone")
+            c(b.until("(VIEWS.topology.vl.issues.find(x => x.code === 'vlan-break') || {}).expected === false", 8), "back to counting")
+            b.eval("VIEWS.topology.issue = null; VIEWS.topology.traceVlan(10)")
+            c(b.until("!!document.querySelector('#topo-svg .cb.tr-edge') && !document.querySelector('#topo-svg .cb.tr-broken')", 5),
+              "VLAN 10 reaches the SwOS switch as an unknown end, and nothing is broken")
+            b.eval("VIEWS.topology.cabSel = 'L1'; VIEWS.topology.tab = 'details'; VIEWS.topology.key = ''; VIEWS.topology.draw()")
+            c(b.until("document.querySelector('#topo-dt').textContent === 'Cable' && document.querySelectorAll('#topo-detail tbody tr').length >= 2", 5), "a cable shows both ends and their VLANs")
+            shot(b, "vlans-cable")
+            b.nav(d.url + "#/topology?vlan=10")
+            c(b.until("document.querySelector('#topo-title').textContent.startsWith('Cabling · VLAN 10')", 10), "#/topology?vlan=10 opens the trace directly")
         finally:
-            d.hub.vlan_analysis = real
+            d.hub.cabling_view, d.hub.vlan_analysis = real_c, real_v
             d.hub.cfg.update({"vlan_expected": []})
         c(not b.errors, "no console errors: {}".format(b.errors[:3]))
 
@@ -988,7 +1018,7 @@ def sc_cabling(d: Demo, c: Check) -> None:
             c(b.eval("!!document.querySelector('#topo-svg .cb.slow')"), "the 100M cable is drawn apart from the 10G one")
             c(b.eval("[...document.querySelectorAll('#topo-svg .cb-port')].some(t => t.textContent === 'qsfp28-4-1') && [...document.querySelectorAll('#topo-svg .cb-port')].some(t => t.textContent === 'sfp-sfpplus3')"),
               "the data uplink names its real ports at both ends")
-            c(b.eval("document.querySelectorAll('#topo-links tbody tr').length === 3"), "the three device-to-device cables are listed")
+            c(b.until("document.querySelectorAll('#topo-links tbody tr').length === 3", 5), "the three device-to-device cables are listed")
             shot(b, "cabling-bug")
             b.eval("document.querySelector('#topo-svg .cb[data-cable=\"L1\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")  # SVG has no .click()
             c(b.until("document.querySelector('#topo-dt').textContent === 'Cable'", 5), "its detail opens")
