@@ -2259,3 +2259,160 @@ VIEWS.setup = {
   },
   n: 0,
 };
+
+/* ================= VLANs ================= */
+// Where each VLAN goes, from the router's and switches' bridge VLAN tables (mcc/vlans.py via /api/vlans).
+// Pick a VLAN: each device shows whether it is the gateway or a member, and each link whether the VLAN crosses it
+// tagged (T), untagged (U) or stops there. A device MCC can't read (a SwOS switch) is where a path ends in "?":
+// nothing beyond it is called broken.
+const VLAN_LINK = {  // link state -> [short label, what it means]
+  tagged: ["T", "carried tagged"], untagged: ["U", "carried untagged"], transparent: ["any", "VLAN filtering is off: every VLAN passes"],
+  broken: ["✕", "stops here: one end isn't a member"], dangling: ["unused", "tagged toward a device that doesn't use it"],
+  mismatch: ["T≠U", "tagged on one end, untagged on the other"], "native-mismatch": ["native≠", "the untagged VLAN differs across the link"],
+  edge: ["?", "reaches a device MCC can't read"], absent: ["", "not carried"],
+};
+const VLAN_DEV = { gateway: "gateway", l3: "has an address", member: "member", none: "doesn't use it", unknown: "not read", edge: "end of the known path" };
+VIEWS.vlans = {
+  render(m) {
+    this.sel = this.sel || null;
+    this.svgKey = "";
+    m.innerHTML = `${connectBanner()}<div class="grid">
+      <section class="panel s3" data-pid="vlan:list"><header><h2>VLANs</h2><span class="grow"></span><span class="hint" id="vl-count"></span></header>
+        <div class="body flush scroll" style="max-height:520px" id="vl-list"><div class="note">Reading the router…</div></div></section>
+      <section class="panel s9" data-pid="vlan:map"><header><h2 id="vl-title">VLAN path</h2><span class="grow"></span><span class="hint" id="vl-sub"></span></header>
+        <div class="topo-wrap" id="vl-wrap" style="height:520px"><svg id="vl-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Where the selected VLAN goes"></svg>
+          <div class="topo-legend" id="vl-legend"></div></div></section>
+      <section class="panel s5" data-pid="vlan:issues"><header><h2>Issues</h2><span class="grow"></span><span class="hint" id="vl-issue-count"></span></header>
+        <div class="body flush scroll" style="max-height:420px" id="vl-issues"></div></section>
+      <section class="panel s7" data-pid="vlan:detail"><header><h2 id="vl-dt">Details</h2></header>
+        <div class="body scroll" style="max-height:420px" id="vl-detail"><div class="note">Pick a VLAN or an issue.</div></div></section>
+    </div>`;
+    this.load();
+    this.timer = setInterval(() => this.load(), 5000);
+  },
+  leave() { clearInterval(this.timer); },
+  async load() {
+    let d;
+    try { d = await api.get("/api/vlans"); } catch (e) { return; }
+    if (!$("#vl-svg")) return;
+    this.data = d;
+    if (!this.sel || !d.vlans.some((v) => v.id === this.sel)) {  // first look: the worst VLAN, else the first
+      const rank = { error: 0, warn: 1, info: 2, ok: 3 };
+      const first = d.vlans.slice().sort((a, b) => (rank[a.status] - rank[b.status]) || (a.id - b.id))[0];
+      this.sel = first ? first.id : null;
+    }
+    this.draw();
+  },
+  vlan() { return this.data && this.data.vlans.find((v) => v.id === this.sel); },
+  name(key) { const d = this.data.devices.find((x) => x.key === key); return d ? d.name : key; },
+  pick(id) { this.sel = id; this.issue = null; this.draw(); },
+  draw() {
+    const d = this.data;
+    const err = d.issues.filter((i) => i.sev === "error").length, warn = d.issues.filter((i) => i.sev === "warn").length;
+    $("#vl-count").textContent = d.vlans.length ? `${d.vlans.length} in use` : "";
+    $("#vl-issue-count").textContent = d.issues.length ? `${err} error${err === 1 ? "" : "s"} · ${warn} warning${warn === 1 ? "" : "s"}` : "";
+    Live.set($("#vl-list"), this.listHtml(), (el) => $$("[data-vid]", el).forEach((b) => (b.onclick = () => this.pick(+b.dataset.vid))));
+    Live.set($("#vl-issues"), this.issuesHtml(), (el) => $$("[data-iid]", el).forEach((b) => (b.onclick = () => {
+      this.issue = b.dataset.iid;
+      const i = this.data.issues.find((x) => x.id === this.issue);
+      if (i && i.vlan) this.sel = i.vlan;
+      this.draw();
+    })));
+    this.drawMap();
+    this.drawDetail();
+  },
+  listHtml() {
+    const d = this.data;
+    if (!d.devices.length || (d.devices.length === 1 && d.devices[0].status !== "ok")) return '<div class="note">The router hasn\'t been read yet. Connect it in Setup.</div>';
+    if (!d.vlans.length) return '<div class="note">No VLANs found. A router with no VLAN interfaces and no bridge VLAN table has just the one network.</div>';
+    return d.vlans.map((v) => `<button class="vl-row ${v.id === this.sel ? "on" : ""}" data-vid="${v.id}">
+      <i class="vl-dot st-${esc(v.status)}"></i><span class="vl-id">${v.id}</span>
+      <span class="vl-nm">${esc(v.name || "")}<small>${esc(v.subnets.join(", "))}</small></span></button>`).join("");
+  },
+  issuesHtml() {
+    const d = this.data;
+    if (!d.issues.length) return `<div class="note" style="padding:14px">${d.devices.length ? "Nothing wrong with the VLAN configuration MCC can read." : "Nothing read yet."}</div>`;
+    return d.issues.map((i) => `<button class="vl-issue sv-${esc(i.sev)} ${i.id === this.issue ? "on" : ""}" data-iid="${esc(i.id)}">
+      <span class="pill ${i.sev === "error" ? "red" : ""}">${esc(i.sev)}</span><span>${esc(i.title)}</span></button>`).join("");
+  },
+  /* the infrastructure as a tree from the router, one level per hop */
+  layout() {
+    const d = this.data, root = (d.devices.find((x) => x.role === "router") || d.devices[0] || {}).key;
+    const depth = new Map(root ? [[root, 0]] : []), order = [root];
+    for (let i = 0; i < order.length; i++) {
+      for (const l of d.links) for (const [s, o] of [["a", "b"], ["b", "a"]]) {
+        if (l[s].dev === order[i] && !depth.has(l[o].dev)) { depth.set(l[o].dev, depth.get(order[i]) + 1); order.push(l[o].dev); }
+      }
+    }
+    d.devices.forEach((x) => { if (!depth.has(x.key)) depth.set(x.key, 0); });  // not linked to anything: beside the router
+    const rows = new Map();
+    d.devices.forEach((x) => { const k = depth.get(x.key); if (!rows.has(k)) rows.set(k, []); rows.get(k).push(x.key); });
+    const W = 190, H = 54, GX = 50, GY = 96, pos = new Map(), widest = Math.max(1, ...[...rows.values()].map((r) => r.length));
+    const total = widest * (W + GX) - GX;
+    [...rows.keys()].sort((a, b) => a - b).forEach((lvl) => {
+      const r = rows.get(lvl), w = r.length * (W + GX) - GX;
+      r.forEach((k, i) => pos.set(k, { x: (total - w) / 2 + i * (W + GX), y: lvl * (H + GY) }));
+    });
+    return { pos, W, H, w: total, h: (Math.max(...rows.keys()) + 1) * (H + GY) - GY };
+  },
+  drawMap() {
+    const v = this.vlan(), svg = $("#vl-svg");
+    const nm = v && v.name && v.name.toLowerCase().replace(/[-_ ]/g, "") !== "vlan" + v.id ? v.name : "";  // not "VLAN 20 · vlan20"
+    $("#vl-title").textContent = v ? `VLAN ${v.id}${nm ? " · " + nm : ""}` : "VLAN path";
+    $("#vl-sub").textContent = v ? v.subnets.join(", ") : "";
+    if (!v) { svg.innerHTML = ""; this.svgKey = ""; $("#vl-legend").innerHTML = ""; return; }
+    const L = this.layout(), d = this.data, pos = L.pos, parts = [];
+    for (const l of d.links) {
+      const a = pos.get(l.a.dev), b = pos.get(l.b.dev);
+      if (!a || !b) continue;
+      const st = v.links[l.id] || "absent", lab = VLAN_LINK[st] || ["", ""];
+      const x1 = a.x + L.W / 2, y1 = a.y + L.H, x2 = b.x + L.W / 2, y2 = b.y, my = (y1 + y2) / 2;
+      const flip = y2 < y1;  // a child drawn above its parent can't happen in a tree, but a ring can
+      const p = flip ? `M${x1},${a.y} C${x1},${a.y - 40} ${x2},${y2 + L.H + 40} ${x2},${y2 + L.H}` : `M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}`;
+      parts.push(`<g class="vl-link ls-${esc(st)}"><path d="${p}"/>
+        ${l.a.port ? `<text class="vl-port" x="${x1 + 5}" y="${flip ? a.y - 8 : y1 + 13}">${esc(l.a.port)}</text>` : ""}
+        ${l.b.port ? `<text class="vl-port" x="${x2 + 5}" y="${flip ? y2 + L.H + 13 : y2 - 6}">${esc(l.b.port)}</text>` : ""}
+        ${lab[0] ? `<g transform="translate(${(x1 + x2) / 2},${my})"><rect x="-${6 + lab[0].length * 3.6}" y="-9" width="${12 + lab[0].length * 7.2}" height="18" rx="9"/><text y="4" text-anchor="middle">${esc(lab[0])}</text></g>` : ""}
+        <title>${esc(`${this.name(l.a.dev)} ${l.a.port || ""} ↔ ${this.name(l.b.dev)} ${l.b.port || ""}: ${lab[1] || st}`)}</title></g>`);
+    }
+    for (const n of d.devices) {
+      const p = pos.get(n.key), st = v.devices[n.key] || "unknown";
+      const gw = v.gateways.find((g) => g.dev === n.key && !g.disabled && g.addresses.length);
+      const sub = gw ? gw.addresses.join(", ") : VLAN_DEV[st] || st;
+      parts.push(`<g class="vl-node ds-${esc(st)} role-${esc(n.role)}" transform="translate(${p.x},${p.y})"><rect width="${L.W}" height="${L.H}" rx="10"/>
+        <text class="vn-name" x="12" y="22">${esc(n.name.length > 22 ? n.name.slice(0, 21) + "…" : n.name)}</text>
+        <text class="vn-sub" x="12" y="40">${esc(sub.length > 28 ? sub.slice(0, 27) + "…" : sub)}</text>
+        <title>${esc(n.name + (n.status !== "ok" ? " — " + n.status + (n.message ? ": " + n.message : "") : ""))}</title></g>`);
+    }
+    const key = `${v.id}|${parts.join("")}`;
+    if (key !== this.svgKey) {
+      this.svgKey = key;
+      const pad = 24, legend = 44;  // room under the last row for the legend that floats over the map
+      svg.setAttribute("viewBox", `${-pad} ${-pad} ${L.w + pad * 2} ${L.h + pad * 2 + legend}`);
+      svg.innerHTML = parts.join("");
+    }
+    $("#vl-legend").innerHTML = ["tagged", "untagged", "broken", "dangling", "edge"].map((s) =>
+      `<span><i class="vl-lg ls-${s}"></i>${esc(VLAN_LINK[s][0] + " " + VLAN_LINK[s][1])}</span>`).join("");
+  },
+  drawDetail() {
+    const el = $("#vl-detail"), d = this.data, v = this.vlan();
+    const issue = this.issue && d.issues.find((i) => i.id === this.issue);
+    let h = "";
+    if (issue) {
+      $("#vl-dt").textContent = "Issue";
+      h += `<div class="callout ${issue.sev === "error" ? "bad" : ""}"><b>${esc(issue.title)}</b><p>${esc(issue.detail)}</p></div>`;
+    } else $("#vl-dt").textContent = v ? `VLAN ${v.id}` : "Details";
+    if (v) {
+      const rows = [];
+      v.gateways.forEach((g) => rows.push(["Gateway", `${esc(this.name(g.dev))} ${esc(g.iface)} ${esc(g.addresses.join(", "))}${g.disabled ? ' <span class="pill red">disabled</span>' : ""}`]));
+      if (v.dhcp.length) rows.push(["DHCP", v.dhcp.map((s) => `${esc(this.name(s.dev))}: ${esc(s.ranges || s.pool || s.name)}${s.disabled ? " (disabled)" : ""}`).join("<br>")]);
+      Object.entries(v.access).forEach(([k, ps]) => rows.push(["Access ports", `${esc(this.name(k))}: ${esc(ps.join(", "))}`]));
+      Object.entries(v.trunk).forEach(([k, ps]) => rows.push(["Tagged on", `${esc(this.name(k))}: ${esc(ps.join(", "))}`]));
+      if (v.isolated.length) rows.push(["Can't reach the gateway", `<span class="pill red">${esc(v.isolated.map((k) => this.name(k)).join(", "))}</span>`]);
+      h += `<table class="kv">${rows.map(([k, x]) => `<tr><th>${k}</th><td>${x}</td></tr>`).join("") || '<tr><td class="faint">No gateway, access ports or trunks recorded for this VLAN.</td></tr>'}</table>`;
+    }
+    const unread = d.devices.filter((x) => x.status !== "ok" || (x.role === "switch" && !x.ports.length));
+    if (unread.length) h += `<p class="faint">MCC can't read the VLAN tables of ${esc(unread.map((x) => x.name).join(", "))} (a SwOS switch has none), so a VLAN that reaches it ends there as <b>?</b> and nothing beyond is judged.</p>`;
+    Live.set(el, h || '<div class="note">Pick a VLAN or an issue.</div>');
+  },
+};
