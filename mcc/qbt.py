@@ -1,9 +1,12 @@
 """qBittorrent WebUI API v2 client (stdlib only).
 
 The password is used once, at login, to get a session cookie -- whatever name and value the
-server's Set-Cookie actually gives (usually SID) -- held on this object and nowhere else. A
+server's Set-Cookie actually gives (SID before 5.2, QBT_SID_<port> from 5.2) -- held on this
+object and nowhere else. A
 build with "Bypass authentication for clients on localhost" needs no cookie at all; that's fine
 too, every request just goes out without one.
+
+A successful login is 200 "Ok." before qBittorrent 5.2, and 204 with no body from 5.2.
 
 qBittorrent 5.0 renamed torrents/pause and torrents/resume to torrents/stop and torrents/start.
 set_state() tries the new names first and remembers, for the rest of this object's life, whether
@@ -70,7 +73,7 @@ class Qbt:
         return conn
 
     def _raw(self, method: str, path: str, body: Optional[bytes] = None,
-             headers: Optional[Dict[str, str]] = None) -> Tuple[int, bytes, str]:
+             headers: Optional[Dict[str, str]] = None) -> Tuple[int, bytes, List[str]]:
         headers = dict(headers or {})
         headers.setdefault("Referer", self.base)
         headers.setdefault("Origin", self.base)
@@ -85,7 +88,7 @@ class Qbt:
                     resp = self._conn.getresponse()
                     raw = resp.read()
                     status = resp.status
-                    set_cookie = resp.getheader("Set-Cookie", "")
+                    set_cookie = resp.msg.get_all("Set-Cookie") or []  # one entry per header
                     if resp.getheader("Connection", "").lower() == "close":
                         self._conn.close()
                         self._conn = None
@@ -104,16 +107,19 @@ class Qbt:
     # -- auth ----------------------------------------------------------------------------------
     def login(self) -> None:
         body = urllib.parse.urlencode({"username": self.user, "password": self.password}).encode("utf-8")
-        status, raw, set_cookie = self._raw("POST", "/api/v2/auth/login", body,
-                                            {"Content-Type": "application/x-www-form-urlencoded"})
+        status, raw, set_cookies = self._raw("POST", "/api/v2/auth/login", body,
+                                             {"Content-Type": "application/x-www-form-urlencoded"})
         if status == 403:
             raise QbtError("qBittorrent has temporarily banned this address after too many failed logins "
                            "-- wait a while before trying again", 403)
         text = raw.decode("utf-8", "replace").strip()
-        if status != 200 or text != "Ok.":
+        if not (status == 204 or (status == 200 and text == "Ok.")):
             raise QbtError("qBittorrent refused the user name or password", 401)
-        if set_cookie:
-            self._cookie = set_cookie.split(";", 1)[0]
+        # keep every cookie the server set, under its own name; skip empty ones (a cookie being cleared)
+        pairs = [c.split(";", 1)[0].strip() for c in set_cookies]
+        cookie = "; ".join(p for p in pairs if p.partition("=")[2].strip('"'))
+        if cookie:
+            self._cookie = cookie
 
     def _request(self, method: str, path: str, params: Optional[Dict[str, Any]] = None,
                 relogin: bool = True) -> Any:
@@ -125,7 +131,7 @@ class Qbt:
         body = qs.encode("utf-8") if method == "POST" and qs else None
         headers = {"Content-Type": "application/x-www-form-urlencoded"} if body else None
         status, raw, _ = self._raw(method, url, body, headers)
-        if status == 403 and relogin:
+        if status in (401, 403) and relogin:  # session expired: log in again, once
             self.login()
             return self._request(method, path, params, relogin=False)
         if status >= 400:

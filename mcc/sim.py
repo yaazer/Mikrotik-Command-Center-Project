@@ -1273,10 +1273,13 @@ def make_swos(world: World, user: str = "admin", password: str = "", bind: str =
 
 
 def make_qbt(user: str = "demo", password: str = "demo", bind: str = "127.0.0.1",
-             port: int = 0) -> ThreadingHTTPServer:
+             port: int = 0, v52: bool = False) -> ThreadingHTTPServer:
     """A stand-in for the qBittorrent WebUI API: a handful of torrents that actually download (their
     progress advances while running) and actually stop when paused, so the VPN page's panel has
-    something real to show and Pause/Resume have something real to do."""
+    something real to show and Pause/Resume have something real to do.
+
+    v52 makes it log in the way qBittorrent 5.2 does: 204 with no body, a QBT_SID_<port> cookie,
+    and 401 for a wrong password."""
     sid = secrets.token_hex(16)
     lock = threading.Lock()
     torrents = [
@@ -1319,7 +1322,11 @@ def make_qbt(user: str = "demo", password: str = "demo", bind: str = "127.0.0.1"
             pass
 
         def _authed(self) -> bool:
-            return "SID={}".format(sid) in (self.headers.get("Cookie") or "")
+            sent = [c.strip() for c in (self.headers.get("Cookie") or "").split(";")]
+            return "{}={}".format(self._cookie_name(), sid) in sent
+
+        def _cookie_name(self) -> str:
+            return "QBT_SID_{}".format(self.server.server_address[1]) if v52 else "SID"
 
         def _json(self, status: int, body: Any) -> None:
             data = json.dumps(body).encode()
@@ -1337,7 +1344,7 @@ def make_qbt(user: str = "demo", password: str = "demo", bind: str = "127.0.0.1"
                     advance()
                     return self._json(200, list(torrents))
             if self.path.startswith("/api/v2/app/version"):
-                return self._json(200, "v5.0.1")
+                return self._json(200, "v5.2.0" if v52 else "v5.0.1")
             self._json(404, {})
 
         def do_POST(self) -> None:
@@ -1347,12 +1354,16 @@ def make_qbt(user: str = "demo", password: str = "demo", bind: str = "127.0.0.1"
             if path == "/api/v2/auth/login":
                 form = urllib.parse.parse_qs(raw.decode())
                 good = form.get("username", [""])[0] == user and form.get("password", [""])[0] == password
-                body = b"Ok." if good else b"Fails."
-                self.send_response(200)
+                if v52:
+                    status, body = (204, b"") if good else (401, b"")
+                else:
+                    status, body = 200, b"Ok." if good else b"Fails."
+                self.send_response(status)
                 self.send_header("Content-Type", "text/plain")
                 if good:
-                    self.send_header("Set-Cookie", "SID={}; path=/".format(sid))
-                self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Set-Cookie", "{}={}; path=/".format(self._cookie_name(), sid))
+                if status != 204:  # a 204 carries no body and no length
+                    self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 return self.wfile.write(body)
             if not self._authed():

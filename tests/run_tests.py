@@ -2825,8 +2825,9 @@ def t_capture_absent_field():
 # ============================================================================================
 def _fake_qbt(sess):
     """A minimal stand-in for the qBittorrent WebUI API, enough to test mcc/qbt.py: login
-    (SID cookie), torrents/info, and stop/start -- only one of which `sess["modern"]` says
-    actually works, so the other 404s and the client must fall back."""
+    (session cookie), torrents/info, and stop/start -- only one of which `sess["modern"]` says
+    actually works, so the other 404s and the client must fall back. sess["v52"] makes login behave
+    like qBittorrent 5.2 (204, QBT_SID_<port>, 401 on a wrong password)."""
     import http.server
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -2836,7 +2837,11 @@ def _fake_qbt(sess):
             pass
 
         def _authed(self):
-            return sess.get("sid") and ("SID=" + sess["sid"]) in (self.headers.get("Cookie") or "")
+            sent = [c.strip() for c in (self.headers.get("Cookie") or "").split(";")]
+            return sess.get("sid") and "{}={}".format(self._cookie_name(), sess["sid"]) in sent
+
+        def _cookie_name(self):
+            return "QBT_SID_{}".format(self.server.server_address[1]) if sess.get("v52") else "SID"
 
         def _json(self, status, body):
             data = json.dumps(body).encode()
@@ -2850,7 +2855,7 @@ def _fake_qbt(sess):
             path = self.path.split("?", 1)[0]
             if path == "/api/v2/torrents/info":
                 if not self._authed():
-                    return self._json(403, {})
+                    return self._json(sess.get("expired_status", 403), {})
                 sess["info_calls"] = sess.get("info_calls", 0) + 1
                 return self._json(200, [sess["torrent"]])
             self._json(404, {})
@@ -2863,13 +2868,21 @@ def _fake_qbt(sess):
                 sess["logins"] = sess.get("logins", 0) + 1
                 form = urllib.parse.parse_qs(raw.decode())
                 good = (form.get("username", [""])[0] == "demo" and form.get("password", [""])[0] == "good")
-                body = b"Ok." if good else b"Fails."
-                self.send_response(200)
+                if sess.get("banned"):
+                    return self._json(403, {})
+                if sess.get("v52"):
+                    status, body = (204, b"") if good else (401, b"")
+                else:
+                    status, body = 200, b"Ok." if good else b"Fails."
+                self.send_response(status)
                 self.send_header("Content-Type", "text/plain")
                 if good:
                     sess["sid"] = secrets.token_hex(8)
-                    self.send_header("Set-Cookie", "SID={}; path=/".format(sess["sid"]))
-                self.send_header("Content-Length", str(len(body)))
+                    if sess.get("clears_old_cookie"):
+                        self.send_header("Set-Cookie", "SID=; Max-Age=0; path=/")
+                    self.send_header("Set-Cookie", "{}={}; path=/".format(self._cookie_name(), sess["sid"]))
+                if status != 204:
+                    self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 return self.wfile.write(body)
             if not self._authed():
@@ -2957,6 +2970,74 @@ def t_qbt_stop_start_modern():
 
 
 @test
+def t_qbt_v52_login_and_cookie():
+    """5.2: 204 with no body is a success, and the cookie keeps whatever name the server gave it."""
+    from mcc.qbt import Qbt, QbtError
+    sess = dict(_qbt_sess(modern=True), v52=True)
+    srv = _fake_qbt(sess)
+    try:
+        port = srv.server_address[1]
+        c = Qbt("127.0.0.1", "demo", "good", port=port)
+        c.login()
+        eq(c._cookie, "QBT_SID_{}={}".format(port, sess["sid"]), "the 5.2 cookie is stored")
+        eq(len(c.torrents_info()), 1, "and accepted when sent back")
+        c.set_state("a" * 40, pause=True)
+        eq(sess["torrent"]["state"], "pausedDL", "pause works")
+
+        for expired in (403, 401):
+            sess["sid"], sess["expired_status"] = "", expired
+            before = sess["logins"]
+            eq(len(c.torrents_info()), 1, "logged back in after {}".format(expired))
+            eq(sess["logins"], before + 1, "exactly once")
+
+        sess["clears_old_cookie"] = True
+        c.login()
+        eq(c._cookie, "QBT_SID_{}={}".format(port, sess["sid"]), "an emptied cookie is skipped")
+    finally:
+        srv.shutdown()
+
+
+@test
+def t_qbt_failed_logins():
+    """Wrong password (old: 200 "Fails.", 5.2: 401) and a ban (403) are all still refused."""
+    from mcc.qbt import Qbt, QbtError
+    for v52, banned, want in ((False, False, 401), (True, False, 401), (False, True, 403), (True, True, 403)):
+        sess = dict(_qbt_sess(), v52=v52, banned=banned)
+        srv = _fake_qbt(sess)
+        try:
+            c = Qbt("127.0.0.1", "demo", "good" if banned else "wrong", port=srv.server_address[1])
+            try:
+                c.login()
+                raise AssertionError("failed login accepted (v52={}, banned={})".format(v52, banned))
+            except QbtError as e:
+                eq(e.status, want, "refused (v52={}, banned={})".format(v52, banned))
+            eq(c._cookie, "", "no cookie kept")
+        finally:
+            srv.shutdown()
+
+
+@test
+def t_qbt_sim_both_versions():
+    """The demo's fake qBittorrent works with the real client in both modes."""
+    from mcc.qbt import Qbt, QbtError
+    for v52 in (False, True):
+        srv = sim.serve(sim.make_qbt(v52=v52))
+        try:
+            port = srv.server_address[1]
+            c = Qbt("127.0.0.1", "demo", "demo", port=port)
+            c.login()
+            eq(c._cookie.split("=")[0], "QBT_SID_{}".format(port) if v52 else "SID", "cookie name")
+            ok(c.torrents_info(), "torrents listed")
+            try:
+                Qbt("127.0.0.1", "demo", "wrong", port=port).login()
+                raise AssertionError("bad password accepted")
+            except QbtError as e:
+                eq(e.status, 401, "refused")
+        finally:
+            srv.shutdown()
+
+
+@test
 def t_qbt_hub():
     with Env(connect=False) as e:
         sess = _qbt_sess(modern=True)
@@ -2987,8 +3068,13 @@ def t_qbt_hub():
 def t_qbt_auth_failure_stops_polling():
     """If the password stops working, MCC must not keep hammering qBittorrent's login endpoint --
     that's how a real qBittorrent bans the address for an hour."""
+    for v52 in (False, True):
+        _auth_failure_stops_polling(v52)
+
+
+def _auth_failure_stops_polling(v52):
     with Env(connect=False) as e:
-        sess = _qbt_sess(modern=True)
+        sess = dict(_qbt_sess(modern=True), v52=v52)
         srv = _fake_qbt(sess)
         try:
             e.hub.connect_qbt("127.0.0.1", "demo", "good", port=srv.server_address[1])
